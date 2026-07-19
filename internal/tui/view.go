@@ -9,26 +9,11 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/sahilm/fuzzy"
+	"github.com/charmbracelet/x/ansi"
 
 	"htf/internal/pattern"
-	"htf/internal/store"
+	patternsearch "htf/internal/search"
 )
-
-// searchMode selects the ranking strategy for the query.
-type searchMode int
-
-const (
-	modeFuzzy searchMode = iota // character-level, fzf-style
-	modeFTS                     // word/phrase, SQLite FTS5 bm25
-)
-
-func (m searchMode) String() string {
-	if m == modeFTS {
-		return "fts"
-	}
-	return "fuzzy"
-}
 
 // result is a pattern plus the character positions (byte offsets into
 // the command) that matched the current query, used for highlighting.
@@ -37,34 +22,26 @@ type result struct {
 	matched map[int]struct{}
 }
 
-// patternSource adapts a pattern slice to fuzzy.Source.
-type patternSource []pattern.Pattern
-
-func (s patternSource) String(i int) string { return s[i].SearchText() }
-func (s patternSource) Len() int            { return len(s) }
-
 const itemHeight = 2 // lines per rendered pattern
 
 type viewModel struct {
 	search        textinput.Model
-	searcher      store.Searcher
-	mode          searchMode
 	all           []pattern.Pattern
 	results       []result
 	cursor        int
 	offset        int
 	confirmDelete bool
-	status        string // transient feedback: copied, fts errors, …
+	status        string // transient clipboard feedback
 	width         int
 	height        int // lines available for the results list
 }
 
-func newViewModel(searcher store.Searcher) viewModel {
+func newViewModel() viewModel {
 	ti := textinput.New()
 	ti.Placeholder = "type to search commands, descriptions, tags…"
 	ti.Prompt = "🔍 "
 	ti.Focus()
-	return viewModel{search: ti, searcher: searcher}
+	return viewModel{search: ti}
 }
 
 func (m *viewModel) setPatterns(ps []pattern.Pattern) {
@@ -83,38 +60,12 @@ func (m *viewModel) setSize(width, listHeight int) {
 func (m *viewModel) refilter() {
 	query := strings.TrimSpace(m.search.Value())
 	m.results = m.results[:0]
-
-	switch {
-	case query == "":
-		for _, p := range m.all {
-			m.results = append(m.results, result{pattern: p})
+	for _, match := range patternsearch.Rank(query, m.all) {
+		matched := make(map[int]struct{}, len(match.CommandMatches))
+		for _, index := range match.CommandMatches {
+			matched[index] = struct{}{}
 		}
-
-	case m.mode == modeFTS:
-		matches, err := m.searcher.SearchFTS(query)
-		if err != nil {
-			m.status = err.Error()
-			break
-		}
-		for _, match := range matches {
-			matched := make(map[int]struct{}, len(match.CommandMatches))
-			for _, idx := range match.CommandMatches {
-				matched[idx] = struct{}{}
-			}
-			m.results = append(m.results, result{pattern: match.Pattern, matched: matched})
-		}
-
-	default: // fuzzy
-		for _, match := range fuzzy.FindFrom(query, patternSource(m.all)) {
-			p := m.all[match.Index]
-			matched := make(map[int]struct{}, len(match.MatchedIndexes))
-			for _, idx := range match.MatchedIndexes {
-				if idx < len(p.Command) {
-					matched[idx] = struct{}{}
-				}
-			}
-			m.results = append(m.results, result{pattern: p, matched: matched})
-		}
+		m.results = append(m.results, result{pattern: match.Pattern, matched: matched})
 	}
 	m.clampCursor()
 }
@@ -205,19 +156,6 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 		}
 		return m, nil
 
-	case key.Matches(keyMsg, viewKeys.Mode):
-		if m.mode == modeFuzzy && !m.searcher.SupportsFTS() {
-			m.status = "fts unavailable — rebuild with: go build -tags sqlite_fts5"
-			return m, nil
-		}
-		if m.mode == modeFuzzy {
-			m.mode = modeFTS
-		} else {
-			m.mode = modeFuzzy
-		}
-		m.refilter()
-		return m, nil
-
 	case key.Matches(keyMsg, viewKeys.Add):
 		return m, emit(openFormMsg{})
 
@@ -277,18 +215,21 @@ func (m viewModel) view() string {
 				cmdStyle = styleCommandSelected
 			}
 			b.WriteString(marker)
-			b.WriteString(renderCommand(res.pattern.Command, res.matched, cmdStyle))
+			b.WriteString(ansi.Truncate(
+				renderCommand(res.pattern.Command, res.matched, cmdStyle),
+				max(1, m.width-2), "…",
+			))
 			b.WriteString("\n")
 
 			b.WriteString("  ")
-			b.WriteString(renderMeta(res.pattern))
+			b.WriteString(ansi.Truncate(renderMeta(res.pattern), max(1, m.width-2), "…"))
 			b.WriteString("\n")
 		}
 	}
 
 	b.WriteString("\n")
 	b.WriteString(styleDim.Render(
-		fmt.Sprintf("%d/%d patterns · %s", len(m.results), len(m.all), m.mode),
+		fmt.Sprintf("%d/%d patterns", len(m.results), len(m.all)),
 	))
 	switch {
 	case m.confirmDelete:
@@ -307,15 +248,37 @@ func (m viewModel) view() string {
 // renderCommand renders a command, highlighting matched runes.
 func renderCommand(cmd string, matched map[int]struct{}, base lipgloss.Style) string {
 	if len(matched) == 0 {
-		return base.Render(cmd)
+		return base.Render(visibleText(cmd))
 	}
 	var b strings.Builder
 	for i, r := range cmd {
+		display := visibleRune(r)
 		if _, ok := matched[i]; ok {
-			b.WriteString(styleMatch.Render(string(r)))
+			b.WriteString(styleMatch.Render(display))
 		} else {
-			b.WriteString(base.Render(string(r)))
+			b.WriteString(base.Render(display))
 		}
+	}
+	return b.String()
+}
+
+func visibleRune(r rune) string {
+	switch r {
+	case '\n':
+		return "↵"
+	case '\r':
+		return "␍"
+	case '\t':
+		return "⇥"
+	default:
+		return string(r)
+	}
+}
+
+func visibleText(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		b.WriteString(visibleRune(r))
 	}
 	return b.String()
 }
@@ -323,12 +286,12 @@ func renderCommand(cmd string, matched map[int]struct{}, base lipgloss.Style) st
 func renderMeta(p pattern.Pattern) string {
 	parts := make([]string, 0, 2)
 	if p.Description != "" {
-		parts = append(parts, styleDim.Render(truncate(p.Description, 70)))
+		parts = append(parts, styleDim.Render(truncate(visibleText(p.Description), 70)))
 	}
 	if len(p.Tags) > 0 {
 		tags := make([]string, len(p.Tags))
 		for i, t := range p.Tags {
-			tags[i] = "#" + t
+			tags[i] = "#" + visibleText(t)
 		}
 		parts = append(parts, styleTag.Render(strings.Join(tags, " ")))
 	}

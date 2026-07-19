@@ -1,18 +1,25 @@
-TAGS := sqlite_fts5
-
-.PHONY: build install test vet fmt
+.PHONY: build install test race vet fmt fmt-check check
 
 build:
-	go build -tags $(TAGS) -o ./bin/htf .
+	mkdir -p ./bin
+	go build -o ./bin/htf .
 
 install:
-	go install -tags $(TAGS) .
+	go install .
 
 test:
-	go test -tags $(TAGS) ./...
+	go test ./...
+
+race:
+	go test -race ./...
 
 vet:
-	go vet -tags $(TAGS) ./...
+	go vet ./...
 
 fmt:
 	gofmt -w .
+
+fmt-check:
+	test -z "$$(gofmt -l .)"
+
+check: fmt-check vet test build

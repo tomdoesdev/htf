@@ -89,7 +89,7 @@ type App struct {
 func New(s store.Store) App {
 	return App{
 		store: s,
-		view:  newViewModel(s),
+		view:  newViewModel(),
 		form:  newFormModel(),
 		fill:  newFillModel(),
 		help:  help.New(),
@@ -215,12 +215,12 @@ func (a App) delete(id int64) tea.Cmd {
 func (a *App) layout() {
 	// Horizontal/vertical space consumed by the app frame.
 	frameW, frameH := styleApp.GetFrameSize()
-	innerW := a.width - frameW
-	innerH := a.height - frameH
+	innerW := max(1, a.width-frameW)
+	innerH := max(1, a.height-frameH)
 
 	// Chrome inside the view screen: title(2) + search(1) + blank(1)
 	// + count line(2) + help(1).
-	listHeight := innerH - 7
+	listHeight := max(1, innerH-7)
 	a.view.setSize(innerW, listHeight)
 	a.form.setSize(innerW)
 	a.fill.setSize(innerW)

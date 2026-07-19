@@ -188,6 +188,19 @@ func TestAddRejectsEmptyCommand(t *testing.T) {
 	}
 }
 
+func TestFormValidationClearsWhenInputIsCorrected(t *testing.T) {
+	app := testApp(t)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlA})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if app.form.errMsg == "" {
+		t.Fatal("expected validation feedback")
+	}
+	app = keys(t, app, "e")
+	if app.form.errMsg != "" {
+		t.Fatalf("stale validation feedback remains: %q", app.form.errMsg)
+	}
+}
+
 func TestEditFlow(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "ls -la", Description: "list", Tags: []string{"ls"}})
 
@@ -359,41 +372,33 @@ func TestSelectionBumpsUsageOrdering(t *testing.T) {
 	}
 }
 
-func TestModeToggleFTS(t *testing.T) {
+func TestViewHasSingleSearchMode(t *testing.T) {
 	app := testApp(t, seedPatterns()...)
-	if !app.store.SupportsFTS() {
-		// Without FTS the toggle should refuse with feedback.
-		app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
-		if app.view.mode != modeFuzzy {
-			t.Errorf("mode should stay fuzzy without fts")
-		}
-		if app.view.status == "" {
-			t.Errorf("expected status message about fts availability")
-		}
-		return
+	view := app.View()
+	if strings.Contains(view, "ctrl+f") || strings.Contains(view, "· fts") || strings.Contains(view, "· fuzzy") {
+		t.Fatalf("legacy search mode controls remain: %q", view)
 	}
-
-	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
-	if app.view.mode != modeFTS {
-		t.Fatalf("expected fts mode after toggle")
-	}
-
-	// Word search that fuzzy would drown in noise: "history" only
-	// appears in git's description.
-	app = keys(t, app, "history")
+	app = keys(t, app, "branch hist")
 	if len(app.view.results) != 1 || !strings.Contains(app.view.results[0].pattern.Command, "git log") {
-		t.Fatalf("fts search failed: %+v", app.view.results)
+		t.Fatalf("hybrid description search failed: %+v", app.view.results)
 	}
+}
 
-	// Mode indicator surfaces in the rendered view.
-	if v := app.View(); !strings.Contains(v, "fts") {
-		t.Errorf("mode indicator missing from view")
+func TestNarrowTerminalKeepsViewBounded(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "echo 非常に長いコマンド with a long tail", Description: "wide metadata"})
+	app = drain(t, app, tea.WindowSizeMsg{Width: 16, Height: 6})
+	if app.view.width < 1 || app.view.height < 1 {
+		t.Fatalf("invalid dimensions: %dx%d", app.view.width, app.view.height)
 	}
+	if view := app.View(); view == "" {
+		t.Fatal("narrow view rendered empty output")
+	}
+}
 
-	// Toggle back.
-	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
-	if app.view.mode != modeFuzzy {
-		t.Errorf("expected fuzzy mode after second toggle")
+func TestControlCharactersStayOnOneRenderedLine(t *testing.T) {
+	rendered := renderCommand("echo\nnext\tvalue", nil, styleCommand)
+	if strings.ContainsAny(rendered, "\n\r\t") {
+		t.Fatalf("rendered command contains layout-breaking control characters: %q", rendered)
 	}
 }
 

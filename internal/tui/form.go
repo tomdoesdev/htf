@@ -129,6 +129,8 @@ func (m formModel) update(msg tea.Msg) (formModel, tea.Cmd) {
 		return m, nil
 	}
 
+	// Editing after a validation failure clears stale feedback immediately.
+	m.errMsg = ""
 	var cmd tea.Cmd
 	m.inputs[m.focus], cmd = m.inputs[m.focus].Update(msg)
 	return m, cmd

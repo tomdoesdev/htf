@@ -14,7 +14,6 @@ type viewKeyMap struct {
 	Down   key.Binding
 	Select key.Binding
 	Copy   key.Binding
-	Mode   key.Binding
 	Add    key.Binding
 	Edit   key.Binding
 	Delete key.Binding
@@ -39,10 +38,6 @@ var viewKeys = viewKeyMap{
 		key.WithKeys("ctrl+y"),
 		key.WithHelp("ctrl+y", "copy"),
 	),
-	Mode: key.NewBinding(
-		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "fuzzy/fts"),
-	),
 	Add: key.NewBinding(
 		key.WithKeys("ctrl+a"),
 		key.WithHelp("ctrl+a", "add"),
@@ -66,13 +61,13 @@ var viewKeys = viewKeyMap{
 }
 
 func (k viewKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Select, k.Copy, k.Add, k.Edit, k.Delete, k.Mode}
+	return []key.Binding{k.Select, k.Copy, k.Add, k.Edit, k.Delete}
 }
 
 func (k viewKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Select, k.Copy},
-		{k.Add, k.Edit, k.Delete, k.Mode},
+		{k.Add, k.Edit, k.Delete},
 		{k.Clear, k.Quit},
 	}
 }

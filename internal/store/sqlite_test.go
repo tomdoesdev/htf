@@ -1,7 +1,12 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"htf/internal/pattern"
@@ -53,7 +58,7 @@ func TestRoundtrip(t *testing.T) {
 	if err := s.Delete(id); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := s.Get(id); err != ErrNotFound {
+	if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got %v", err)
 	}
 }
@@ -76,11 +81,14 @@ func TestListNewestFirst(t *testing.T) {
 
 func TestUpdateDeleteMissing(t *testing.T) {
 	s := testStore(t)
-	if err := s.Update(pattern.Pattern{ID: 99, Command: "x"}); err != ErrNotFound {
+	if err := s.Update(pattern.Pattern{ID: 99, Command: "x"}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("update missing: expected ErrNotFound, got %v", err)
 	}
-	if err := s.Delete(99); err != ErrNotFound {
+	if err := s.Delete(99); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete missing: expected ErrNotFound, got %v", err)
+	}
+	if err := s.Touch(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("touch missing: expected ErrNotFound, got %v", err)
 	}
 }
 
@@ -111,95 +119,85 @@ func TestTouchReordersList(t *testing.T) {
 	}
 }
 
-func TestFTSSearch(t *testing.T) {
+func TestMergeIsAtomicAndDeduplicates(t *testing.T) {
 	s := testStore(t)
-	if !s.SupportsFTS() {
-		t.Skip("built without -tags sqlite_fts5")
+	if _, err := s.Add(pattern.Pattern{Command: "existing"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Merge([]pattern.Pattern{
+		{Command: " new ", Tags: []string{" one ", "one"}},
+		{Command: "existing"},
+		{Command: "   "},
+	})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if result.Added != 1 || result.Skipped != 2 {
+		t.Fatalf("result = %+v", result)
 	}
 
-	seed := []pattern.Pattern{
-		{Command: "tar -xzvf archive.tar.gz", Description: "extract gzipped tarball", Tags: []string{"tar", "compression"}},
-		{Command: "git log --oneline --graph", Description: "visualise branch history", Tags: []string{"git"}},
-		{Command: "kubectl get pods -A", Description: "list all pods in cluster", Tags: []string{"k8s"}},
+	if _, err := s.Merge([]pattern.Pattern{{Command: "before error"}, {Command: "bad\x00command"}}); !errors.Is(err, pattern.ErrInvalidText) {
+		t.Fatalf("expected validation failure, got %v", err)
 	}
-	for _, p := range seed {
-		if _, err := s.Add(p); err != nil {
-			t.Fatalf("add: %v", err)
+	patterns, _ := s.List()
+	for _, p := range patterns {
+		if p.Command == "before error" {
+			t.Fatal("failed merge committed a partial row")
 		}
-	}
-
-	// Word search over description.
-	got, err := s.SearchFTS("tarball")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(got) != 1 || got[0].Pattern.Command != "tar -xzvf archive.tar.gz" {
-		t.Fatalf("description search failed: %+v", got)
-	}
-
-	// Prefix search as-you-type.
-	got, err = s.SearchFTS("visu")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(got) != 1 || got[0].Pattern.Command != "git log --oneline --graph" {
-		t.Fatalf("prefix search failed: %+v", got)
-	}
-
-	// Tag search.
-	got, err = s.SearchFTS("k8s")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(got) != 1 || got[0].Pattern.Command != "kubectl get pods -A" {
-		t.Fatalf("tag search failed: %+v", got)
-	}
-
-	// Command-term match produces highlight offsets into the command.
-	got, err = s.SearchFTS("kubectl")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(got) != 1 || len(got[0].CommandMatches) == 0 {
-		t.Fatalf("expected highlight offsets: %+v", got)
-	}
-	if got[0].CommandMatches[0] != 0 {
-		t.Errorf("expected match at offset 0, got %v", got[0].CommandMatches)
-	}
-
-	// Queries with FTS syntax characters must not error (tokens quoted).
-	if _, err := s.SearchFTS(`--oneline "quoted" tar*`); err != nil {
-		t.Errorf("special chars broke query: %v", err)
 	}
 }
 
-func TestFTSStaysInSyncViaTriggers(t *testing.T) {
-	s := testStore(t)
-	if !s.SupportsFTS() {
-		t.Skip("built without -tags sqlite_fts5")
+func TestSQLitePathWithURICharacters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a?b#café.db")
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database was not created at exact path: %v", err)
+	}
+}
 
-	id, _ := s.Add(pattern.Pattern{Command: "rg TODO", Description: "search todos"})
+func TestConcurrentFirstOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent.db")
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s, err := OpenSQLite(path)
+			if err == nil {
+				_, err = s.Add(pattern.Pattern{Command: string(rune('a' + i))})
+				_ = s.Close()
+			}
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent open: %v", err)
+		}
+	}
+	s := testStoreAtPath(t, path)
+	patterns, err := s.List()
+	if err != nil || len(patterns) != workers {
+		t.Fatalf("patterns = %d, err = %v", len(patterns), err)
+	}
+}
 
-	got, _ := s.SearchFTS("todos")
-	if len(got) != 1 {
-		t.Fatalf("insert trigger failed: %+v", got)
+func testStoreAtPath(t *testing.T, path string) *SQLite {
+	t.Helper()
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
 	}
-
-	// Update re-indexes.
-	s.Update(pattern.Pattern{ID: id, Command: "rg FIXME", Description: "search fixmes"})
-	if got, _ := s.SearchFTS("todos"); len(got) != 0 {
-		t.Errorf("stale index after update")
-	}
-	if got, _ := s.SearchFTS("fixmes"); len(got) != 1 {
-		t.Errorf("update trigger failed")
-	}
-
-	// Delete removes from index.
-	s.Delete(id)
-	if got, _ := s.SearchFTS("fixmes"); len(got) != 0 {
-		t.Errorf("stale index after delete")
-	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 func TestMigrationFromV1Schema(t *testing.T) {
@@ -211,7 +209,6 @@ func TestMigrationFromV1Schema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	first.db.Exec(`DROP TABLE IF EXISTS patterns_fts`)
 	first.db.Exec(`DROP TABLE patterns`)
 	first.db.Exec(`CREATE TABLE patterns (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -225,7 +222,7 @@ func TestMigrationFromV1Schema(t *testing.T) {
 	first.db.Exec(`PRAGMA user_version = 0`)
 	first.Close()
 
-	// Re-opening migrates and backfills FTS.
+	// Re-opening migrates without losing canonical rows.
 	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen/migrate: %v", err)
@@ -242,10 +239,101 @@ func TestMigrationFromV1Schema(t *testing.T) {
 	if err := s.Touch(ps[0].ID); err != nil {
 		t.Errorf("usage columns missing after migration: %v", err)
 	}
-	if s.SupportsFTS() {
-		got, err := s.SearchFTS("v1")
-		if err != nil || len(got) != 1 {
-			t.Errorf("fts backfill failed: %v %+v", err, got)
+}
+
+func TestPrepareSQLiteRewritesLegacySearchObjects(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	s := testStoreAtPath(t, path)
+	id, err := s.Add(pattern.Pattern{Command: "echo preserved", Description: "canonical data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Touch(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := sql.Open("sqlite3", sqliteDSN(path, "immediate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`
+		CREATE TABLE patterns_fts (rowid INTEGER PRIMARY KEY, command TEXT);
+		CREATE TABLE patterns_fts_data (id INTEGER PRIMARY KEY, block BLOB);
+		CREATE TRIGGER patterns_fts_ai AFTER INSERT ON patterns BEGIN
+			INSERT INTO patterns_fts(rowid, command) VALUES (new.id, new.command);
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	if err := PrepareSQLite(path); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	clean := testStoreAtPath(t, path)
+	patterns, err := clean.List()
+	if err != nil || len(patterns) != 1 || patterns[0].Command != "echo preserved" {
+		t.Fatalf("canonical data not preserved: %+v, %v", patterns, err)
+	}
+	legacy, err := hasLegacyFTS(path)
+	if err != nil || legacy {
+		t.Fatalf("legacy search objects remain: legacy=%v err=%v", legacy, err)
+	}
+	backups, _ := filepath.Glob(path + ".pre-fts-removal.bak*")
+	if len(backups) != 1 {
+		t.Fatalf("expected one backup, got %v", backups)
+	}
+}
+
+func TestRelocateSQLitePreservesDataAndLeavesMarker(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "config", "htf.db")
+	destination := filepath.Join(root, "state", "htf.db")
+	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := testStoreAtPath(t, source)
+	if _, err := s.Add(pattern.Pattern{Command: "echo moved"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	if err := RelocateSQLite(source, destination); err != nil {
+		t.Fatalf("relocate: %v", err)
+	}
+	marker, err := os.ReadFile(source)
+	if err != nil || !strings.HasPrefix(string(marker), migrationMarkerPrefix) {
+		t.Fatalf("migration marker = %q, %v", marker, err)
+	}
+	backups, _ := filepath.Glob(source + ".pre-state-migration.bak*")
+	if len(backups) != 1 {
+		t.Fatalf("expected source backup, got %v", backups)
+	}
+	moved := testStoreAtPath(t, destination)
+	patterns, err := moved.List()
+	if err != nil || len(patterns) != 1 || patterns[0].Command != "echo moved" {
+		t.Fatalf("moved data = %+v, %v", patterns, err)
+	}
+	if err := RelocateSQLite(source, destination); err != nil {
+		t.Fatalf("repeat relocation: %v", err)
+	}
+}
+
+func TestRelocateSQLiteRejectsTwoDatabases(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "config.db")
+	destination := filepath.Join(root, "state.db")
+	for _, path := range []string{source, destination} {
+		s := testStoreAtPath(t, path)
+		if _, err := s.Add(pattern.Pattern{Command: path}); err != nil {
+			t.Fatal(err)
 		}
+		s.Close()
+	}
+	if err := RelocateSQLite(source, destination); err == nil || !strings.Contains(err.Error(), "database conflict") {
+		t.Fatalf("conflict error = %v", err)
 	}
 }

@@ -1,20 +1,16 @@
 # htf — how the f\*ck do i…
 
 A personal CLI pattern toolkit. Save commands you never remember, tag and
-describe them, then fuzzy-search them in a TUI when you inevitably forget.
+describe them, then search them in a TUI when you inevitably forget.
 
 ## Install
 
 ```sh
-make build        # go build -tags sqlite_fts5 -o htf .
-mv htf ~/bin/     # or wherever
+make build        # go build -o ./bin/htf .
+mv ./bin/htf ~/bin/     # or wherever
 ```
 
 Requires cgo for `mattn/go-sqlite3` (works out of the box on macOS).
-The `sqlite_fts5` build tag compiles in full-text search; without it,
-htf still works — the fts search mode and `htf search` just fall back
-to fuzzy matching, and the database upgrades itself with the FTS index
-the first time an FTS-enabled build opens it.
 
 ## Usage
 
@@ -41,7 +37,7 @@ names are filled once and substituted everywhere.
 ### Other subcommands
 
 ```sh
-htf search "extract tarball" -n 1    # non-interactive; FTS when available
+htf search "extract tarball" -n 1    # exact words first, fuzzy abbreviations too
 htf list                             # TSV dump: id, command, tags, description
 htf export > patterns.json           # backup / sync
 htf import patterns.json             # merge (skips exact duplicates)
@@ -54,22 +50,19 @@ htf
 ```
 
 Opens in **view** mode: type to search across command, description, and
-tags; matched characters in the command are highlighted. Two search
-modes, toggled with `ctrl+f`: **fuzzy** (fzf-style, great for typing
-fragments like `gitlog`) and **fts** (FTS5 bm25 word/phrase ranking,
-better for searching descriptions — "extract tarball"). The help bar at
-the bottom always reflects the current screen.
+tags; matched characters in the command are highlighted. Exact commands,
+phrases, and word-prefix matches rank first, with fuzzy matching for useful
+abbreviations such as `gitlog`. The CLI and TUI use the same ranker.
 
 Ordering when the query is empty is recency-of-use: patterns you select
 bubble to the top, shell-history style.
 
 | Key            | Action                                        |
 | -------------- | --------------------------------------------- |
-| type           | fuzzy search                                  |
+| type           | search                                        |
 | ↑/↓, ctrl+p/n  | move cursor                                   |
 | enter          | select — prints the command to stdout on exit; opens the fill screen for templates |
 | ctrl+y         | copy selected command to clipboard            |
-| ctrl+f         | toggle fuzzy / fts search mode                |
 | ctrl+a         | add screen                                    |
 | ctrl+e         | edit selected pattern                         |
 | ctrl+x         | delete selected (asks y/n)                    |
@@ -107,51 +100,56 @@ bindkey '^[h' htf-insert   # alt+h
 
 ## Storage
 
-SQLite at `$XDG_CONFIG_HOME/htf/htf.db` (`~/Library/Application Support/htf/htf.db`
-on macOS). Override with `$HTF_DB`.
+SQLite lives in the platform state directory:
+
+- Linux/BSD: `$XDG_STATE_HOME/htf/htf.db` or `~/.local/state/htf/htf.db`
+- macOS: `~/Library/Application Support/htf/htf.db`
+- Windows: `%LOCALAPPDATA%\htf\htf.db`
+
+Override the location with `$HTF_DB`. On first open, htf safely moves a
+database from the previous config-directory location, keeps a
+`.pre-state-migration.bak`, and leaves a marker that prevents older binaries
+from silently creating a second library. Legacy search indexes are discarded
+as derived data while canonical patterns and usage ordering are preserved.
 
 ## Architecture
 
 ```
 main.go              urfave/cli v3 entrypoint: `add` subcommand + default TUI action
 internal/pattern/    Pattern domain type, tag parsing, search-text assembly
+internal/search/     shared exact/word-prefix/fuzzy ranking
 internal/store/      Store interface + SQLite implementation
 internal/tui/        Bubble Tea app
   tui.go             root model: screen routing, store side-effects, help bar
-  view.go            search/browse screen (fuzzy + FTS5 modes)
+  view.go            search/browse screen
   form.go            shared add/edit form
   fill.go            placeholder fill screen with live preview
   keys.go            per-screen keymaps (drives context-aware help)
   styles.go          lipgloss styles
+pkg/xdgbd/           cross-platform config/state/cache path resolution
 ```
 
 Extension points, deliberately:
 
 - **Backends** — everything depends on `store.Store`. A Turso/libsql
-  backend is one new file implementing six methods plus a switch in
-  `openStore()`.
+  backend is one implementation plus a switch in `openStore()`.
 - **Screens** — sub-models never touch the store; they emit typed intent
   messages (`saveRequestMsg`, `deleteRequestMsg`, …) that the root
   handles. A new screen is a sub-model + keymap + a `Screen` constant +
   a routing case, and the help bar picks it up automatically.
-- **Search** — `refilter()` in view.go is the single place ranking
-  happens; both modes feed the same result/highlight shape, so adding a
-  third mode (embeddings, say) doesn't touch rendering. The view screen
-  holds a read-only `store.Searcher`; mutations still flow through
-  root-handled intent messages.
+- **Search** — `internal/search` owns ranking and highlight offsets for both
+  CLI and TUI callers. Persistence remains unaware of search behavior.
 - **Schema** — migrations are an append-only slice tracked by
-  `PRAGMA user_version`; FTS objects are managed separately so builds
-  with and without the tag coexist against the same database.
+  `PRAGMA user_version` and serialized across concurrently starting processes.
 
 ## Tests
 
 ```sh
-make test    # go test -tags sqlite_fts5 ./...
+make check   # format check, vet, tests, and build
+make race    # race-enabled tests
 ```
 
-Covers store CRUD, FTS search/trigger sync, v1→v2 schema migration,
-placeholder parsing/filling, and the full TUI flows (both search modes,
-add, edit, fill, delete-with-confirm, usage-ordering, esc semantics,
-context help) by driving the Bubble Tea models with synthetic key
-events. Without the build tag, FTS tests skip and the fallback paths
-are exercised instead.
+Covers store CRUD and concurrent initialization, legacy database cleanup and
+relocation, hybrid search ranking, CLI import/export/search, placeholder
+parsing/filling, `xdgbd`, and full TUI flows by driving Bubble Tea models with
+synthetic key events.

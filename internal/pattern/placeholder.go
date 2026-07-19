@@ -54,28 +54,41 @@ func (p Pattern) HasPlaceholders() bool {
 // placeholder is replaced with values[name]; names missing from the map
 // fall back to their declared default.
 func Fill(command string, values map[string]string) string {
+	defaults := placeholderDefaults(command)
 	return placeholderRe.ReplaceAllStringFunc(command, func(m string) string {
 		sub := placeholderRe.FindStringSubmatch(m)
-		name, def := sub[1], sub[2]
+		name := sub[1]
 		if v, ok := values[name]; ok {
 			return v
 		}
-		return def
+		return defaults[name]
 	})
 }
 
 // FillPreview is Fill, but names without a value or default render as
 // ⟨name⟩ so the fill screen can show a live preview of what's missing.
 func FillPreview(command string, values map[string]string) string {
+	defaults := placeholderDefaults(command)
 	return placeholderRe.ReplaceAllStringFunc(command, func(m string) string {
 		sub := placeholderRe.FindStringSubmatch(m)
-		name, def := sub[1], sub[2]
+		name := sub[1]
 		if v, ok := values[name]; ok && strings.TrimSpace(v) != "" {
 			return v
 		}
+		def := defaults[name]
 		if def != "" {
 			return def
 		}
 		return "⟨" + name + "⟩"
 	})
+}
+
+// placeholderDefaults resolves repeated placeholders once so every occurrence
+// uses the same first non-empty default shown by the fill form.
+func placeholderDefaults(command string) map[string]string {
+	defaults := make(map[string]string)
+	for _, placeholder := range (Pattern{Command: command}).Placeholders() {
+		defaults[placeholder.Name] = placeholder.Default
+	}
+	return defaults
 }

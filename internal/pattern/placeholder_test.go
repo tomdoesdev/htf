@@ -65,6 +65,17 @@ func TestFillRepeatedName(t *testing.T) {
 	}
 }
 
+func TestFillRepeatedNameUsesCanonicalDefault(t *testing.T) {
+	command := "ssh {{host}} 'hostname' && scp f {{host:web1}}:/tmp/"
+	want := "ssh web1 'hostname' && scp f web1:/tmp/"
+	if got := Fill(command, nil); got != want {
+		t.Errorf("Fill = %q, want %q", got, want)
+	}
+	if got := FillPreview(command, nil); got != want {
+		t.Errorf("FillPreview = %q, want %q", got, want)
+	}
+}
+
 func TestFillPreviewShowsMissing(t *testing.T) {
 	got := FillPreview("mv {{src}} {{dst}}", map[string]string{"src": "a.txt"})
 	want := "mv a.txt ⟨dst⟩"

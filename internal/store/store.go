@@ -13,15 +13,10 @@ import (
 // that does not exist.
 var ErrNotFound = errors.New("pattern not found")
 
-// ErrNoFTS is returned by SearchFTS when the binary was built without
-// FTS5 support (build with -tags sqlite_fts5).
-var ErrNoFTS = errors.New("full-text search unavailable in this build")
-
-// FTSMatch is a full-text search hit. CommandMatches holds byte offsets
-// of matched rune starts within Pattern.Command, for highlighting.
-type FTSMatch struct {
-	Pattern        pattern.Pattern
-	CommandMatches []int
+// ImportResult summarizes an atomic merge into a store.
+type ImportResult struct {
+	Added   int
+	Skipped int
 }
 
 // Store is the persistence contract for htf.
@@ -38,18 +33,8 @@ type Store interface {
 	List() ([]pattern.Pattern, error)
 	// Touch records that a pattern was used (affects List ordering).
 	Touch(id int64) error
-	// SupportsFTS reports whether SearchFTS is available.
-	SupportsFTS() bool
-	// SearchFTS runs a ranked full-text query over commands,
-	// descriptions, and tags. Returns ErrNoFTS when unsupported.
-	SearchFTS(query string) ([]FTSMatch, error)
+	// Merge atomically adds non-empty patterns whose commands are not present.
+	Merge(patterns []pattern.Pattern) (ImportResult, error)
 	// Close releases any underlying resources.
 	Close() error
-}
-
-// Searcher is the read-only subset of Store the TUI's view screen uses
-// for live querying. Mutations still flow through root-handled intents.
-type Searcher interface {
-	SupportsFTS() bool
-	SearchFTS(query string) ([]FTSMatch, error)
 }
