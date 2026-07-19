@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"htf/internal/pattern"
 	"htf/internal/store"
 )
 
@@ -92,38 +90,13 @@ func TestCLIExportIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestDBPathRelocatesLegacyConfigDatabase(t *testing.T) {
+func TestDBPathUsesStateDirectory(t *testing.T) {
 	root := t.TempDir()
-	configRoot := filepath.Join(root, "config")
-	stateRoot := filepath.Join(root, "state")
 	t.Setenv("HTF_DB", "")
-	t.Setenv("XDG_CONFIG_HOME", configRoot)
-	t.Setenv("XDG_STATE_HOME", stateRoot)
-	legacy := filepath.Join(configRoot, "htf", "htf.db")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s, err := store.OpenSQLite(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Add(pattern.Pattern{Command: "echo legacy"}); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-
+	t.Setenv("XDG_STATE_HOME", root)
 	got, err := dbPath()
-	want := filepath.Join(stateRoot, "htf", "htf.db")
+	want := filepath.Join(root, "htf", "htf.db")
 	if err != nil || got != want {
 		t.Fatalf("dbPath = %q, %v; want %q", got, err, want)
-	}
-	moved, err := store.OpenSQLite(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer moved.Close()
-	patterns, err := moved.List()
-	if err != nil || len(patterns) != 1 || patterns[0].Command != "echo legacy" {
-		t.Fatalf("moved patterns = %+v, %v", patterns, err)
 	}
 }

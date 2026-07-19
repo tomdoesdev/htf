@@ -174,9 +174,6 @@ func dbPath() (string, error) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return "", fmt.Errorf("create database directory: %w", err)
 		}
-		if err := store.PrepareSQLite(p); err != nil {
-			return "", err
-		}
 		return p, nil
 	}
 	dirs, err := xdgbd.New("htf")
@@ -187,15 +184,7 @@ func dbPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve state directory: %w", err)
 	}
-	configDir, err := dirs.Config.Path()
-	if err != nil {
-		return "", fmt.Errorf("resolve legacy config directory: %w", err)
-	}
 	statePath := filepath.Join(stateDir, "htf.db")
-	legacyPath := filepath.Join(configDir, "htf.db")
-	if err := store.RelocateSQLite(legacyPath, statePath); err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", fmt.Errorf("create state directory: %w", err)
 	}

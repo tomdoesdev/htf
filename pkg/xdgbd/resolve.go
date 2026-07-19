@@ -55,12 +55,7 @@ func writeDir(app string, k kind) (string, error) {
 		default: // config, data roam with the user profile
 			return filepath.Join(roaming, app), nil
 		}
-	case "darwin":
-		if k == kindCache {
-			return filepath.Join(home, "Library", "Caches", app), nil
-		}
-		return filepath.Join(home, "Library", "Application Support", app), nil
-	default: // linux and the BSDs: the spec itself
+	default: // Unix, including macOS: use the XDG defaults.
 		base := map[kind]string{
 			kindConfig: filepath.Join(home, ".config"),
 			kindData:   filepath.Join(home, ".local", "share"),
@@ -103,8 +98,6 @@ func systemDirs(k kind) string {
 	switch runtime.GOOS {
 	case "windows":
 		return os.Getenv("ProgramData") // FOLDERID_ProgramData
-	case "darwin":
-		return "/Library/Application Support"
 	default:
 		if k == kindConfig {
 			return "/etc/xdg"

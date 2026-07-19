@@ -40,6 +40,51 @@ func TestNewRejectsInvalidNames(t *testing.T) {
 	}
 }
 
+func TestUnixDefaultsUseXDGLayout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses Known Folder defaults")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, env := range xdgHome {
+		t.Setenv(env, "")
+	}
+	t.Setenv("XDG_CONFIG_DIRS", "")
+	t.Setenv("XDG_DATA_DIRS", "")
+
+	app, err := New("myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		dir  Dir
+		want string
+	}{
+		{"config", app.Config, filepath.Join(home, ".config", "myapp")},
+		{"data", app.Data, filepath.Join(home, ".local", "share", "myapp")},
+		{"state", app.State, filepath.Join(home, ".local", "state", "myapp")},
+		{"cache", app.Cache, filepath.Join(home, ".cache", "myapp")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.dir.Path()
+			if err != nil || got != tc.want {
+				t.Fatalf("Path() = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	configPaths, err := app.Config.SearchPaths()
+	if err != nil || len(configPaths) < 2 || configPaths[1] != filepath.Join("/etc/xdg", "myapp") {
+		t.Fatalf("config search paths = %v, %v", configPaths, err)
+	}
+	dataPaths, err := app.Data.SearchPaths()
+	if err != nil || len(dataPaths) < 3 || dataPaths[1] != filepath.Join("/usr/local/share", "myapp") || dataPaths[2] != filepath.Join("/usr/share", "myapp") {
+		t.Fatalf("data search paths = %v, %v", dataPaths, err)
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	a, root := testApp(t)
 	if err := a.Config.WriteFile("settings.toml", []byte("x = 1")); err != nil {

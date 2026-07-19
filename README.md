@@ -103,14 +103,12 @@ bindkey '^[h' htf-insert   # alt+h
 SQLite lives in the platform state directory:
 
 - Linux/BSD: `$XDG_STATE_HOME/htf/htf.db` or `~/.local/state/htf/htf.db`
-- macOS: `~/Library/Application Support/htf/htf.db`
+- macOS: `$XDG_STATE_HOME/htf/htf.db` or `~/.local/state/htf/htf.db`
 - Windows: `%LOCALAPPDATA%\htf\htf.db`
 
-Override the location with `$HTF_DB`. On first open, htf safely moves a
-database from the previous config-directory location, keeps a
-`.pre-state-migration.bak`, and leaves a marker that prevents older binaries
-from silently creating a second library. Legacy search indexes are discarded
-as derived data while canonical patterns and usage ordering are preserved.
+Override the location with `$HTF_DB`. This storage layout is intentionally a
+breaking change: databases from earlier releases are not migrated. Export with
+the old binary and import into this release when preserving an old library.
 
 ## Architecture
 
@@ -149,7 +147,7 @@ make check   # format check, vet, tests, and build
 make race    # race-enabled tests
 ```
 
-Covers store CRUD and concurrent initialization, legacy database cleanup and
-relocation, hybrid search ranking, CLI import/export/search, placeholder
-parsing/filling, `xdgbd`, and full TUI flows by driving Bubble Tea models with
-synthetic key events.
+Covers store CRUD and concurrent initialization, schema migration, hybrid
+search ranking, CLI import/export/search, placeholder parsing/filling,
+`xdgbd`, and full TUI flows by driving Bubble Tea models with synthetic key
+events.

@@ -1,6 +1,6 @@
 // Package xdgbd reads and writes application files in each platform's
-// standard locations: the XDG Base Directory specification on Linux/BSD,
-// Apple conventions (~/Library) on macOS, and Known Folders on Windows.
+// standard locations: the XDG Base Directory specification on Unix systems,
+// including macOS, and Known Folders on Windows.
 //
 // An [App] is a set of five directories, one per kind of file the spec
 // defines. Each is a [Dir] with the same small API:
@@ -15,26 +15,25 @@
 // platform when set to an absolute path, so power users and tests can
 // redirect everything. Otherwise, per-platform defaults apply:
 //
-//	          Linux/BSD          macOS                             Windows
-//	Config    ~/.config          ~/Library/Application Support     %APPDATA%
-//	Data      ~/.local/share     ~/Library/Application Support     %APPDATA%
-//	State     ~/.local/state     ~/Library/Application Support     %LOCALAPPDATA%
-//	Cache     ~/.cache           ~/Library/Caches                  %LOCALAPPDATA%\<app>\cache
+//	          Linux/BSD/macOS    Windows
+//	Config    ~/.config          %APPDATA%
+//	Data      ~/.local/share     %APPDATA%
+//	State     ~/.local/state     %LOCALAPPDATA%
+//	Cache     ~/.cache           %LOCALAPPDATA%\<app>\cache
 //	Runtime   $XDG_RUNTIME_DIR on all platforms; no fallback exists, so
 //	          Runtime methods return an error when it is unset.
 //
 // The app name is appended to every base directory. Reads search the user
-// directory first, then system directories (XDG_CONFIG_DIRS / XDG_DATA_DIRS,
-// /Library/Application Support, %PROGRAMDATA%), so user files shadow
+// directory first, then system directories (XDG_CONFIG_DIRS / XDG_DATA_DIRS
+// or %PROGRAMDATA%), so user files shadow
 // system-wide defaults. Writes always go to the user directory, creating it
 // with mode 0700 as the spec requires, and are atomic: content lands in a
 // temp file that is fsynced and renamed into place, so readers never observe
 // a partial file. Written files have mode 0600, since config and state
 // routinely contain secrets; loosen it yourself if you must.
 //
-// Note that on macOS and Windows the platform provides fewer distinct
-// locations than the spec defines, so some kinds share a directory (see the
-// table). File names distinguish them; avoid reusing a name across kinds.
+// On Windows, config and data share a directory. File names distinguish them;
+// avoid reusing a name across kinds.
 package xdgbd
 
 import (
@@ -53,7 +52,7 @@ type App struct {
 }
 
 // New returns an App whose files live under an app-named subfolder of each
-// platform base directory, e.g. ~/.config/<name> on Linux. Names are one local
+// platform base directory, e.g. ~/.config/<name> on Unix. Names are one local
 // path component so no Dir can escape its platform base directory.
 func New(name string) (App, error) {
 	if err := validateAppName(name); err != nil {

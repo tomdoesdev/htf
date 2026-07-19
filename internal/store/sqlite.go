@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -29,12 +27,7 @@ var migrations = []string{
 	);`,
 	`ALTER TABLE patterns ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0;
 	 ALTER TABLE patterns ADD COLUMN last_used_at TIMESTAMP;`,
-	`DROP TRIGGER IF EXISTS patterns_fts_ai;
-	 DROP TRIGGER IF EXISTS patterns_fts_ad;
-	 DROP TRIGGER IF EXISTS patterns_fts_au;`,
 }
-
-const migrationMarkerPrefix = "htf database moved to: "
 
 // SQLite is a Store backed by a local SQLite database file.
 type SQLite struct {
@@ -52,13 +45,13 @@ func OpenSQLite(path string) (*SQLite, error) {
 			return nil, fmt.Errorf("create database directory: %w", err)
 		}
 		var err error
-		unlock, err = lockMigration(path + ".schema.lock")
+		unlock, err = lockDatabase(path + ".schema.lock")
 		if err != nil {
 			return nil, err
 		}
 		defer unlock()
 	}
-	db, err := sql.Open("sqlite3", sqliteDSN(path, "immediate"))
+	db, err := sql.Open("sqlite3", sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -70,7 +63,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	return s, nil
 }
 
-func sqliteDSN(path, txLock string) string {
+func sqliteDSN(path string) string {
 	var raw string
 	if path == ":memory:" {
 		raw = "file::memory:"
@@ -81,7 +74,7 @@ func sqliteDSN(path, txLock string) string {
 		"_busy_timeout": []string{"5000"},
 		"_foreign_keys": []string{"on"},
 		"_journal_mode": []string{"WAL"},
-		"_txlock":       []string{txLock},
+		"_txlock":       []string{"immediate"},
 	}
 	return raw + "?" + values.Encode()
 }
@@ -315,279 +308,4 @@ func checkAffected(res sql.Result) error {
 		return ErrNotFound
 	}
 	return nil
-}
-
-// PrepareSQLite removes legacy FTS objects by rewriting only canonical data.
-// It is safe to call before every open and is a no-op for current databases.
-func PrepareSQLite(path string) error {
-	if path == ":memory:" {
-		return nil
-	}
-	exists, err := regularFileExists(path)
-	if err != nil || !exists {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create database directory: %w", err)
-	}
-	unlock, err := lockMigration(path + ".migration.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	legacy, err := hasLegacyFTS(path)
-	if err != nil || !legacy {
-		return err
-	}
-	_, err = rewriteSQLite(path, path, ".pre-fts-removal.bak")
-	return err
-}
-
-// RelocateSQLite moves a legacy database to a new canonical path through a
-// verified logical copy. A marker at the old path prevents silent downgrade
-// split-brain, while the original database remains available as a backup.
-func RelocateSQLite(source, destination string) error {
-	if filepath.Clean(source) == filepath.Clean(destination) {
-		return PrepareSQLite(destination)
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
-	}
-	unlock, err := lockMigration(destination + ".migration.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	sourceExists, err := regularFileExists(source)
-	if err != nil {
-		return err
-	}
-	destinationExists, err := regularFileExists(destination)
-	if err != nil {
-		return err
-	}
-	if destinationExists {
-		if !sourceExists || isMigrationMarker(source) {
-			legacy, err := hasLegacyFTS(destination)
-			if err != nil || !legacy {
-				return err
-			}
-			_, err = rewriteSQLite(destination, destination, ".pre-fts-removal.bak")
-			return err
-		}
-		return fmt.Errorf("database conflict: both legacy %q and state %q exist; set HTF_DB to choose one", source, destination)
-	}
-	if !sourceExists {
-		return nil
-	}
-	if isMigrationMarker(source) {
-		return fmt.Errorf("database migration marker exists at %q but destination %q is missing", source, destination)
-	}
-
-	backup, err := rewriteSQLite(source, destination, ".pre-state-migration.bak")
-	if err != nil {
-		return err
-	}
-	marker := migrationMarkerPrefix + destination + "\nbackup: " + backup + "\n"
-	if err := os.WriteFile(source, []byte(marker), 0o600); err != nil {
-		return fmt.Errorf("write legacy database marker: %w", err)
-	}
-	return nil
-}
-
-func hasLegacyFTS(path string) (bool, error) {
-	db, err := sql.Open("sqlite3", sqliteDSN(path, "immediate"))
-	if err != nil {
-		return false, fmt.Errorf("inspect legacy database: %w", err)
-	}
-	defer db.Close()
-	var count int
-	if err := db.QueryRow(
-		`SELECT count(*) FROM sqlite_master
-		  WHERE name = 'patterns_fts' OR name LIKE 'patterns_fts_%'`,
-	).Scan(&count); err != nil {
-		return false, fmt.Errorf("inspect legacy FTS objects: %w", err)
-	}
-	return count > 0, nil
-}
-
-// rewriteSQLite creates a clean database containing only canonical rows. It
-// returns the backup path when source and destination differ or are replaced.
-func rewriteSQLite(source, destination, backupSuffix string) (string, error) {
-	sourceStore, err := OpenSQLite(source)
-	if err != nil {
-		return "", fmt.Errorf("open source database for migration: %w", err)
-	}
-	if _, err := sourceStore.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		sourceStore.Close()
-		return "", fmt.Errorf("checkpoint source database: %w", err)
-	}
-	sourceStore.Close()
-
-	sourceDB, err := sql.Open("sqlite3", sqliteDSN(source, "exclusive"))
-	if err != nil {
-		return "", fmt.Errorf("lock source database: %w", err)
-	}
-	defer sourceDB.Close()
-	sourceTx, err := sourceDB.Begin()
-	if err != nil {
-		return "", fmt.Errorf("begin source snapshot: %w", err)
-	}
-	defer sourceTx.Rollback()
-
-	tempFile, err := os.CreateTemp(filepath.Dir(destination), ".htf-migrate-*.db")
-	if err != nil {
-		return "", fmt.Errorf("create migration database: %w", err)
-	}
-	tempPath := tempFile.Name()
-	if err := tempFile.Close(); err != nil {
-		return "", fmt.Errorf("close migration placeholder: %w", err)
-	}
-	if err := os.Remove(tempPath); err != nil {
-		return "", fmt.Errorf("prepare migration database: %w", err)
-	}
-	committed := false
-	defer func() {
-		_ = os.Remove(tempPath + ".schema.lock")
-		_ = os.Remove(tempPath + ".migration.lock")
-		if !committed {
-			_ = os.Remove(tempPath)
-			_ = os.Remove(tempPath + "-wal")
-			_ = os.Remove(tempPath + "-shm")
-		}
-	}()
-
-	destinationStore, err := OpenSQLite(tempPath)
-	if err != nil {
-		return "", fmt.Errorf("open migration database: %w", err)
-	}
-	if err := copyCanonicalRows(sourceTx, destinationStore.db); err != nil {
-		destinationStore.Close()
-		return "", err
-	}
-	var integrity string
-	if err := destinationStore.db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {
-		destinationStore.Close()
-		return "", fmt.Errorf("verify migration database: %w", err)
-	}
-	if integrity != "ok" {
-		destinationStore.Close()
-		return "", fmt.Errorf("verify migration database: %s", integrity)
-	}
-	if err := destinationStore.Close(); err != nil {
-		return "", fmt.Errorf("close migration database: %w", err)
-	}
-	if err := sourceTx.Commit(); err != nil {
-		return "", fmt.Errorf("finish source snapshot: %w", err)
-	}
-	if err := sourceDB.Close(); err != nil {
-		return "", fmt.Errorf("close source database: %w", err)
-	}
-
-	backup := nextBackupPath(source + backupSuffix)
-	if err := os.Rename(source, backup); err != nil {
-		return "", fmt.Errorf("backup source database: %w", err)
-	}
-	if err := moveSQLiteSidecars(source, backup); err != nil {
-		_ = os.Rename(backup, source)
-		return "", err
-	}
-	if err := os.Rename(tempPath, destination); err != nil {
-		_ = os.Rename(backup, source)
-		return "", fmt.Errorf("commit migrated database: %w", err)
-	}
-	committed = true
-	return backup, nil
-}
-
-func copyCanonicalRows(source *sql.Tx, destination *sql.DB) error {
-	rows, err := source.Query(
-		`SELECT id, command, description, tags, created_at, updated_at, use_count, last_used_at
-		   FROM patterns ORDER BY id`,
-	)
-	if err != nil {
-		return fmt.Errorf("read source patterns: %w", err)
-	}
-	defer rows.Close()
-	tx, err := destination.Begin()
-	if err != nil {
-		return fmt.Errorf("begin destination copy: %w", err)
-	}
-	defer tx.Rollback()
-	for rows.Next() {
-		var id, useCount int64
-		var command, description, tags string
-		var createdAt, updatedAt time.Time
-		var lastUsedAt sql.NullTime
-		if err := rows.Scan(&id, &command, &description, &tags, &createdAt, &updatedAt, &useCount, &lastUsedAt); err != nil {
-			return fmt.Errorf("scan source pattern: %w", err)
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO patterns
-			 (id, command, description, tags, created_at, updated_at, use_count, last_used_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, command, description, tags, createdAt, updatedAt, useCount, lastUsedAt,
-		); err != nil {
-			return fmt.Errorf("copy source pattern: %w", err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read source patterns: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit destination copy: %w", err)
-	}
-	return nil
-}
-
-func moveSQLiteSidecars(source, backup string) error {
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if _, err := os.Stat(source + suffix); err == nil {
-			if err := os.Rename(source+suffix, backup+suffix); err != nil {
-				return fmt.Errorf("backup database sidecar: %w", err)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("inspect database sidecar: %w", err)
-		}
-	}
-	return nil
-}
-
-func regularFileExists(path string) (bool, error) {
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("inspect database path %q: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("database path %q is not a regular file", path)
-	}
-	return true, nil
-}
-
-func isMigrationMarker(path string) bool {
-	file, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	data := make([]byte, len(migrationMarkerPrefix))
-	n, err := file.Read(data)
-	return err == nil && n == len(data) && strings.HasPrefix(string(data), migrationMarkerPrefix)
-}
-
-func nextBackupPath(base string) string {
-	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
-		return base
-	}
-	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s.%d", base, i)
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate
-		}
-	}
 }

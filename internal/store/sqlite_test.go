@@ -1,11 +1,9 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -201,8 +199,7 @@ func testStoreAtPath(t *testing.T, path string) *SQLite {
 }
 
 func TestMigrationFromV1Schema(t *testing.T) {
-	// Simulate a database created by the original release: v1 table,
-	// user_version 0, no usage columns, no FTS.
+	// Simulate a database created with the v1 table and user_version 0.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "old.db")
 	first, err := OpenSQLite(path)
@@ -238,102 +235,5 @@ func TestMigrationFromV1Schema(t *testing.T) {
 	}
 	if err := s.Touch(ps[0].ID); err != nil {
 		t.Errorf("usage columns missing after migration: %v", err)
-	}
-}
-
-func TestPrepareSQLiteRewritesLegacySearchObjects(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	s := testStoreAtPath(t, path)
-	id, err := s.Add(pattern.Pattern{Command: "echo preserved", Description: "canonical data"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Touch(id); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	raw, err := sql.Open("sqlite3", sqliteDSN(path, "immediate"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE patterns_fts (rowid INTEGER PRIMARY KEY, command TEXT);
-		CREATE TABLE patterns_fts_data (id INTEGER PRIMARY KEY, block BLOB);
-		CREATE TRIGGER patterns_fts_ai AFTER INSERT ON patterns BEGIN
-			INSERT INTO patterns_fts(rowid, command) VALUES (new.id, new.command);
-		END;
-	`); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-
-	if err := PrepareSQLite(path); err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	clean := testStoreAtPath(t, path)
-	patterns, err := clean.List()
-	if err != nil || len(patterns) != 1 || patterns[0].Command != "echo preserved" {
-		t.Fatalf("canonical data not preserved: %+v, %v", patterns, err)
-	}
-	legacy, err := hasLegacyFTS(path)
-	if err != nil || legacy {
-		t.Fatalf("legacy search objects remain: legacy=%v err=%v", legacy, err)
-	}
-	backups, _ := filepath.Glob(path + ".pre-fts-removal.bak*")
-	if len(backups) != 1 {
-		t.Fatalf("expected one backup, got %v", backups)
-	}
-}
-
-func TestRelocateSQLitePreservesDataAndLeavesMarker(t *testing.T) {
-	root := t.TempDir()
-	source := filepath.Join(root, "config", "htf.db")
-	destination := filepath.Join(root, "state", "htf.db")
-	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s := testStoreAtPath(t, source)
-	if _, err := s.Add(pattern.Pattern{Command: "echo moved"}); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-
-	if err := RelocateSQLite(source, destination); err != nil {
-		t.Fatalf("relocate: %v", err)
-	}
-	marker, err := os.ReadFile(source)
-	if err != nil || !strings.HasPrefix(string(marker), migrationMarkerPrefix) {
-		t.Fatalf("migration marker = %q, %v", marker, err)
-	}
-	backups, _ := filepath.Glob(source + ".pre-state-migration.bak*")
-	if len(backups) != 1 {
-		t.Fatalf("expected source backup, got %v", backups)
-	}
-	moved := testStoreAtPath(t, destination)
-	patterns, err := moved.List()
-	if err != nil || len(patterns) != 1 || patterns[0].Command != "echo moved" {
-		t.Fatalf("moved data = %+v, %v", patterns, err)
-	}
-	if err := RelocateSQLite(source, destination); err != nil {
-		t.Fatalf("repeat relocation: %v", err)
-	}
-}
-
-func TestRelocateSQLiteRejectsTwoDatabases(t *testing.T) {
-	root := t.TempDir()
-	source := filepath.Join(root, "config.db")
-	destination := filepath.Join(root, "state.db")
-	for _, path := range []string{source, destination} {
-		s := testStoreAtPath(t, path)
-		if _, err := s.Add(pattern.Pattern{Command: path}); err != nil {
-			t.Fatal(err)
-		}
-		s.Close()
-	}
-	if err := RelocateSQLite(source, destination); err == nil || !strings.Contains(err.Error(), "database conflict") {
-		t.Fatalf("conflict error = %v", err)
 	}
 }

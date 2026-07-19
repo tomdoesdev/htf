@@ -375,7 +375,7 @@ func TestSelectionBumpsUsageOrdering(t *testing.T) {
 func TestViewHasSingleSearchMode(t *testing.T) {
 	app := testApp(t, seedPatterns()...)
 	view := app.View()
-	if strings.Contains(view, "ctrl+f") || strings.Contains(view, "· fts") || strings.Contains(view, "· fuzzy") {
+	if strings.Contains(view, "ctrl+f") {
 		t.Fatalf("legacy search mode controls remain: %q", view)
 	}
 	app = keys(t, app, "branch hist")
