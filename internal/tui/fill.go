@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 )
 
@@ -28,25 +29,39 @@ type fillModel struct {
 	width      int
 	context    fillContext
 	stageIndex int
+	fallback   map[string]string
+	returnTo   Screen
 }
 
 func newFillModel() fillModel { return fillModel{} }
 
 func (m *fillModel) load(p pattern.Pattern) {
-	m.loadWithValues(p, nil, fillStandalone, -1)
+	m.loadWithValues(p, nil, nil, fillStandalone, -1, ScreenView)
 }
 
 // loadStage prepares a fill form that returns values to the pipeline builder.
 // Existing explicit values are restored when editing an assembled stage.
 func (m *fillModel) loadStage(p pattern.Pattern, values map[string]string, index int) {
-	m.loadWithValues(p, values, fillPipelineStage, index)
+	m.loadWithValues(p, values, nil, fillPipelineStage, index, ScreenBuild)
 }
 
-func (m *fillModel) loadWithValues(p pattern.Pattern, values map[string]string, context fillContext, index int) {
+// loadHistory uses historical values as fallbacks rather than prefilled text,
+// matching normal template-default behavior while allowing easy overrides.
+func (m *fillModel) loadHistory(p pattern.Pattern, fallback map[string]string) {
+	m.loadWithValues(p, nil, fallback, fillStandalone, -1, ScreenHistory)
+}
+
+func (m *fillModel) loadHistoricalStage(p pattern.Pattern, fallback map[string]string, index int) {
+	m.loadWithValues(p, nil, fallback, fillPipelineStage, index, ScreenBuild)
+}
+
+func (m *fillModel) loadWithValues(p pattern.Pattern, values, fallback map[string]string, context fillContext, index int, returnTo Screen) {
 	m.p = p
 	m.phs = p.Placeholders()
 	m.context = context
 	m.stageIndex = index
+	m.fallback = cloneStringMap(fallback)
+	m.returnTo = returnTo
 	m.inputs = make([]textinput.Model, len(m.phs))
 	for i, ph := range m.phs {
 		ti := textinput.New()
@@ -54,6 +69,9 @@ func (m *fillModel) loadWithValues(p pattern.Pattern, values map[string]string, 
 		// Defaults show as dim placeholder text; leaving the field
 		// blank falls back to them, so typing never needs a clear.
 		ti.Placeholder = ph.Default
+		if value, ok := fallback[ph.Name]; ok {
+			ti.Placeholder = value
+		}
 		if value, ok := values[ph.Name]; ok {
 			ti.SetValue(value)
 		}
@@ -90,6 +108,8 @@ func (m *fillModel) values() map[string]string {
 	for i, ph := range m.phs {
 		if v := m.inputs[i].Value(); strings.TrimSpace(v) != "" {
 			vals[ph.Name] = v
+		} else if fallback, ok := m.fallback[ph.Name]; ok {
+			vals[ph.Name] = fallback
 		}
 	}
 	return vals
@@ -115,7 +135,7 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 		if m.context == fillPipelineStage {
 			return m, emit(stageFilledMsg{pattern: m.p, values: m.values(), index: m.stageIndex})
 		}
-		return m, emit(selectPatternMsg{id: m.p.ID, command: filledCommand()})
+		return m, emit(completeCommandMsg{entry: history.Single(m.p, m.values(), filledCommand())})
 	}
 
 	switch {
@@ -126,14 +146,10 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 		if m.context == fillPipelineStage {
 			return m, nil
 		}
-		return m, emit(copyCommandMsg{command: filledCommand(), quit: true})
+		return m, emit(copyCommandMsg{entry: history.Single(m.p, m.values(), filledCommand()), quit: true})
 
 	case key.Matches(keyMsg, fillKeys.Cancel):
-		returnTo := ScreenView
-		if m.context == fillPipelineStage {
-			returnTo = ScreenBuild
-		}
-		return m, emit(closeFillMsg{returnTo: returnTo})
+		return m, emit(closeFillMsg{returnTo: m.returnTo})
 
 	case key.Matches(keyMsg, fillKeys.Next):
 		m.setFocus(m.focus + 1)
@@ -158,6 +174,17 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 	var cmd tea.Cmd
 	m.inputs[m.focus], cmd = m.inputs[m.focus].Update(msg)
 	return m, cmd
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	copy := make(map[string]string, len(values))
+	for name, value := range values {
+		copy[name] = value
+	}
+	return copy
 }
 
 func (m fillModel) view() string {

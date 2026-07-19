@@ -31,6 +31,16 @@ type Pipeline struct {
 	stages []Stage
 }
 
+// Clone returns an independent pipeline suitable for preserving a session
+// draft while a temporary history pipeline is edited.
+func (p Pipeline) Clone() Pipeline {
+	copy := Pipeline{stages: make([]Stage, len(p.stages))}
+	for i, stage := range p.stages {
+		copy.stages[i] = Stage{source: clonePattern(stage.source), values: cloneValues(stage.values)}
+	}
+	return copy
+}
+
 // Len reports the number of stages in the pipeline.
 func (p Pipeline) Len() int { return len(p.stages) }
 

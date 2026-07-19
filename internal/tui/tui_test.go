@@ -9,7 +9,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	commandhistory "htf/internal/history"
 	"htf/internal/pattern"
+	commandpipeline "htf/internal/pipeline"
 	"htf/internal/store"
 )
 
@@ -708,5 +710,196 @@ func TestBuilderEmptySearchEscapeAndNarrowLayout(t *testing.T) {
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
 	if app.screen != ScreenView {
 		t.Fatalf("second esc should return to browse, got %v", app.screen)
+	}
+}
+
+func appendHistory(t *testing.T, app App, entry commandhistory.Entry) {
+	t.Helper()
+	if err := app.store.AppendHistory(entry); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+}
+
+func TestCommandCompletionsRecordStdoutAndClipboardHistory(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "echo hello"})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	entries, err := app.store.ListHistory()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("stdout history = %+v, %v", entries, err)
+	}
+	if entries[0].Action != commandhistory.ActionStdout || entries[0].Command != "echo hello" {
+		t.Fatalf("stdout entry = %+v", entries[0])
+	}
+
+	app = testApp(t, pattern.Pattern{Command: "echo copied"})
+	app.writeClipboard = func(string) error { return nil }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	entries, err = app.store.ListHistory()
+	if err != nil || len(entries) != 1 || entries[0].Action != commandhistory.ActionClipboard {
+		t.Fatalf("clipboard history = %+v, %v", entries, err)
+	}
+
+	app = testApp(t, pattern.Pattern{Command: "echo failed"})
+	app.writeClipboard = func(string) error { return fmt.Errorf("unavailable") }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	entries, err = app.store.ListHistory()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed copy created history = %+v, %v", entries, err)
+	}
+}
+
+func TestHistoryViewSearchCopyAndDelete(t *testing.T) {
+	app := testApp(t)
+	appendHistory(t, app, commandhistory.Single(pattern.Pattern{
+		Command:     "kubectl logs {{pod}}",
+		Description: "show unique pod output",
+		Tags:        []string{"k8s"},
+	}, map[string]string{"pod": "api-123"}, "kubectl logs api-123").WithAction(commandhistory.ActionStdout))
+	appendHistory(t, app, commandhistory.Single(pattern.Pattern{Command: "echo other"}, nil, "echo other").WithAction(commandhistory.ActionStdout))
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	if app.screen != ScreenHistory || len(app.history.all) != 2 {
+		t.Fatalf("history screen=%v entries=%d", app.screen, len(app.history.all))
+	}
+	app = keys(t, app, "unique pod")
+	if len(app.history.results) != 1 || app.history.results[0].entry.Command != "kubectl logs api-123" {
+		t.Fatalf("metadata search results = %+v", app.history.results)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+
+	var copied string
+	app.writeClipboard = func(command string) error { copied = command; return nil }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	if app.screen != ScreenHistory || copied != "echo other" || len(app.history.all) != 3 {
+		t.Fatalf("history copy: screen=%v copied=%q entries=%d", app.screen, copied, len(app.history.all))
+	}
+	if app.history.all[0].Action != commandhistory.ActionClipboard {
+		t.Fatalf("newest copied entry = %+v", app.history.all[0])
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	app = keys(t, app, "y")
+	if len(app.history.all) != 2 {
+		t.Fatalf("history delete retained %d entries", len(app.history.all))
+	}
+}
+
+func TestHistoryTemplateUsesPreviousValuesAsFallbackDefaults(t *testing.T) {
+	app := testApp(t)
+	source := pattern.Pattern{ID: 88, Command: "grep {{term:default}} {{file}}"}
+	appendHistory(t, app, commandhistory.Single(
+		source,
+		map[string]string{"term": "error", "file": "app.log"},
+		"grep error app.log",
+	).WithAction(commandhistory.ActionStdout))
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenFill || app.fill.returnTo != ScreenHistory {
+		t.Fatalf("history template opened screen/return %v/%v", app.screen, app.fill.returnTo)
+	}
+	if app.fill.inputs[0].Value() != "" || app.fill.inputs[0].Placeholder != "error" || app.fill.inputs[1].Placeholder != "app.log" {
+		t.Fatalf("historical fallbacks not shown: values=%q placeholders=%q/%q", app.fill.inputs[0].Value(), app.fill.inputs[0].Placeholder, app.fill.inputs[1].Placeholder)
+	}
+	app = keys(t, app, "warning")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if got, want := app.Selected, "grep warning app.log"; got != want {
+		t.Fatalf("Selected = %q, want %q", got, want)
+	}
+	entries, err := app.store.ListHistory()
+	if err != nil || len(entries) != 2 || entries[0].Stages[0].Values["term"] != "warning" {
+		t.Fatalf("reused history = %+v, %v", entries, err)
+	}
+}
+
+func TestHistoryTemplateCopyRecordsOverriddenFallback(t *testing.T) {
+	app := testApp(t)
+	source := pattern.Pattern{Command: "echo {{message}}"}
+	appendHistory(t, app, commandhistory.Single(source, map[string]string{"message": "old"}, "echo old").WithAction(commandhistory.ActionStdout))
+	var copied string
+	app.writeClipboard = func(command string) error { copied = command; return nil }
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = keys(t, app, "new")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	entries, err := app.store.ListHistory()
+	if err != nil || copied != "echo new" || len(entries) != 2 {
+		t.Fatalf("history template copy: copied=%q entries=%+v err=%v", copied, entries, err)
+	}
+	if entries[0].Action != commandhistory.ActionClipboard || entries[0].Stages[0].Values["message"] != "new" {
+		t.Fatalf("copied override entry = %+v", entries[0])
+	}
+}
+
+func TestHistoryPlainEntryOutputsExactCommand(t *testing.T) {
+	app := testApp(t)
+	entry := commandhistory.Single(pattern.Pattern{Command: `echo {{.env("HTF_MISSING")}}`}, nil, "echo historical").WithAction(commandhistory.ActionStdout)
+	appendHistory(t, app, entry)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.Selected != "echo historical" {
+		t.Fatalf("plain historical selection = %q", app.Selected)
+	}
+}
+
+func TestHistoricalPipelineTemporarilyPreservesBuilderDraft(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "current-library-pattern"})
+	app.builder.pipeline.Add(pattern.Pattern{Command: "draft command"}, nil)
+	app.builder.status = "draft status"
+
+	var historical commandpipeline.Pipeline
+	historical.Add(pattern.Pattern{Command: "grep {{term}}"}, map[string]string{"term": "error"})
+	appendHistory(t, app, commandhistory.Pipeline(historical.Stages(), historical.Command()).WithAction(commandhistory.ActionStdout))
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenBuild || app.builder.pipeline.Command() != "grep error" || app.builderDraft == nil {
+		t.Fatalf("historical builder state: screen=%v command=%q draft=%v", app.screen, app.builder.pipeline.Command(), app.builderDraft != nil)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenFill || app.fill.inputs[0].Value() != "" || app.fill.inputs[0].Placeholder != "error" {
+		t.Fatalf("historical stage fallback was not loaded")
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenHistory || app.builder.pipeline.Command() != "draft command" || app.builderDraft != nil {
+		t.Fatalf("draft restore: screen=%v command=%q retainedDraft=%v", app.screen, app.builder.pipeline.Command(), app.builderDraft != nil)
+	}
+}
+
+type failingHistoryStore struct{ store.Store }
+
+func (s failingHistoryStore) AppendHistory(commandhistory.Entry) error {
+	return fmt.Errorf("history unavailable")
+}
+
+func TestHistoryPersistenceFailureDoesNotBlockCompletion(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "echo output"})
+	app.store = failingHistoryStore{Store: app.store}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.Selected != "echo output" {
+		t.Fatalf("stdout blocked by history failure: %q", app.Selected)
+	}
+
+	app = testApp(t, pattern.Pattern{Command: "echo copy"})
+	app.store = failingHistoryStore{Store: app.store}
+	var copied string
+	app.writeClipboard = func(command string) error { copied = command; return nil }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	if copied != "echo copy" || app.err != nil {
+		t.Fatalf("copy blocked by history failure: copied=%q err=%v", copied, app.err)
+	}
+}
+
+func TestEmptyHistoryAndNarrowLayout(t *testing.T) {
+	app := testApp(t)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlH})
+	app = drain(t, app, tea.WindowSizeMsg{Width: 16, Height: 6})
+	if app.screen != ScreenHistory || !strings.Contains(app.View(), "history is empty") {
+		t.Fatalf("empty narrow history view = %q", app.View())
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenView {
+		t.Fatalf("history esc returned to %v", app.screen)
 	}
 }

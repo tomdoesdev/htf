@@ -78,6 +78,7 @@ bubble to the top, shell-history style.
 | enter          | select — prints the command to stdout on exit; opens the fill screen for templates |
 | ctrl+y         | copy selected command to clipboard            |
 | ctrl+b         | open the pipeline builder                      |
+| ctrl+h         | open command history                           |
 | ctrl+a         | add screen                                    |
 | ctrl+e         | edit selected pattern                         |
 | ctrl+x         | delete selected (asks y/n)                    |
@@ -109,6 +110,27 @@ From either pane, `ctrl+s` prints the combined pipeline to stdout and exits,
 while `ctrl+y` copies it and exits without printing. `esc` clears a builder
 search first, then returns to the main screen without discarding the in-progress
 pipeline.
+
+### Command history
+
+Press `ctrl+h` from the main screen to browse the latest 1,000 commands sent
+to stdout or successfully copied through htf. History is newest-first and
+searches the rendered command together with its source templates,
+descriptions, tags, and filled values. Existing aggregate usage counts cannot
+reconstruct old commands, so history starts empty when upgrading.
+
+Press `enter` to reuse an entry. A templated pattern opens the fill screen with
+its historical values as defaults, while a pipeline opens a temporary builder
+containing its historical stages. Leaving that temporary builder restores any
+pipeline draft that was already in progress. Plain patterns without editable
+fields are emitted exactly as recorded. `ctrl+y` copies an entry exactly and
+records the copy as a new event; `ctrl+x` removes an entry after confirmation.
+
+History snapshots remain usable after source patterns are edited or deleted.
+Because filled commands and values can contain sensitive text, remove an entry
+with `ctrl+x` when it should not remain in local history. Older entries are
+pruned automatically beyond the 1,000-entry limit. History is intentionally
+excluded from pattern import and export.
 
 ### Shell integration
 
@@ -153,6 +175,7 @@ the old binary and import into this release when preserving an old library.
 main.go              urfave/cli v3 entrypoint: `add` subcommand + default TUI action
 internal/pattern/    Pattern domain type, tag parsing, search-text assembly
 internal/pipeline/   Session-only ordered pipeline and filled-stage snapshots
+internal/history/    Persistent rendered-command and source-stage snapshots
 internal/search/     shared exact/word-prefix/fuzzy ranking
 internal/store/      Store interface + SQLite implementation
 internal/tui/        Bubble Tea app
@@ -160,6 +183,7 @@ internal/tui/        Bubble Tea app
   browser.go         reusable ranked pattern browser
   view.go            main library actions and rendering helpers
   builder.go         two-pane pipeline assembly screen
+  history.go         searchable command history and reuse intents
   form.go            shared add/edit form
   fill.go            placeholder fill screen with live preview
   keys.go            per-screen keymaps (drives context-aware help)
@@ -187,7 +211,7 @@ make check   # format check, vet, tests, and build
 make race    # race-enabled tests
 ```
 
-Covers store CRUD and concurrent initialization, schema migration, hybrid
-search ranking, CLI import/export/search, placeholder parsing/filling,
-`xdgbd`, and full TUI flows by driving Bubble Tea models with synthetic key
-events.
+Covers store CRUD and concurrent initialization, schema migration and history
+retention, hybrid search ranking, CLI import/export/search, placeholder
+parsing/filling, `xdgbd`, and full TUI flows by driving Bubble Tea models with
+synthetic key events.

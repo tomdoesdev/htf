@@ -6,6 +6,7 @@ package store
 import (
 	"errors"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 )
 
@@ -33,6 +34,12 @@ type Store interface {
 	List() ([]pattern.Pattern, error)
 	// Touch records that a pattern was used (affects List ordering).
 	Touch(id int64) error
+	// AppendHistory persists one command completion and prunes old events.
+	AppendHistory(entry history.Entry) error
+	// ListHistory returns retained events newest first.
+	ListHistory() ([]history.Entry, error)
+	// DeleteHistory removes one retained event.
+	DeleteHistory(id int64) error
 	// Merge atomically adds non-empty patterns whose commands are not present.
 	Merge(patterns []pattern.Pattern) (ImportResult, error)
 	// Close releases any underlying resources.

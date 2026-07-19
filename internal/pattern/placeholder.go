@@ -88,6 +88,25 @@ func (p Pattern) HasPlaceholders() bool {
 	return false
 }
 
+// ResolveValues returns the effective value used for every editable field.
+// Capturing evaluated defaults here lets history reuse what the user saw at
+// completion time instead of re-evaluating field defaults later.
+func (p Pattern) ResolveValues(values map[string]string) map[string]string {
+	placeholders := p.Placeholders()
+	if len(placeholders) == 0 {
+		return nil
+	}
+	resolved := make(map[string]string, len(placeholders))
+	for _, placeholder := range placeholders {
+		if value, exists := values[placeholder.Name]; exists {
+			resolved[placeholder.Name] = value
+		} else {
+			resolved[placeholder.Name] = placeholder.Default
+		}
+	}
+	return resolved
+}
+
 // Fill renders a command template. Named placeholders use values[name] or
 // their evaluated default, while standalone expressions resolve directly.
 func Fill(command string, values map[string]string) string {

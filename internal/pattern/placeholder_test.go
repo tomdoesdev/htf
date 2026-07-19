@@ -148,3 +148,16 @@ func TestFillExpandsUndefinedEnvironmentVariableToEmpty(t *testing.T) {
 		t.Errorf("Fill = %q, want an empty environment value", got)
 	}
 }
+
+func TestResolveValuesCapturesEffectiveDefaults(t *testing.T) {
+	t.Setenv("HTF_RESOLVED_USER", "alice")
+	p := Pattern{Command: `ssh {{user:.env("HTF_RESOLVED_USER")}}@{{host:localhost}} {{path}}`}
+	resolved := p.ResolveValues(map[string]string{"host": "example.com"})
+	if resolved["user"] != "alice" || resolved["host"] != "example.com" || resolved["path"] != "" {
+		t.Fatalf("ResolveValues = %v", resolved)
+	}
+	resolved["host"] = "mutated"
+	if got := p.ResolveValues(nil)["host"]; got != "localhost" {
+		t.Fatalf("ResolveValues retained caller mutation: %q", got)
+	}
+}

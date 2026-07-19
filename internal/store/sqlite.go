@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 )
 
@@ -27,6 +29,15 @@ var migrations = []string{
 	);`,
 	`ALTER TABLE patterns ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0;
 	 ALTER TABLE patterns ADD COLUMN last_used_at TIMESTAMP;`,
+	`CREATE TABLE IF NOT EXISTS command_history (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		command     TEXT NOT NULL,
+		kind        TEXT NOT NULL,
+		action      TEXT NOT NULL,
+		stages_json TEXT NOT NULL,
+		created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
+	 CREATE INDEX IF NOT EXISTS command_history_created_idx ON command_history(created_at DESC);`,
 }
 
 // SQLite is a Store backed by a local SQLite database file.
@@ -175,6 +186,86 @@ func (s *SQLite) Touch(id int64) error {
 	}
 	if err := checkAffected(res); err != nil {
 		return fmt.Errorf("touch pattern: %w", err)
+	}
+	return nil
+}
+
+// AppendHistory stores one immutable completion and prunes older events in the
+// same transaction so the retention bound survives concurrent processes.
+func (s *SQLite) AppendHistory(entry history.Entry) error {
+	entry = entry.Clone()
+	if err := entry.Validate(); err != nil {
+		return err
+	}
+	stages, err := json.Marshal(entry.Stages)
+	if err != nil {
+		return fmt.Errorf("encode history stages: %w", err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin history append: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`INSERT INTO command_history (command, kind, action, stages_json, created_at)
+		 VALUES (?, ?, ?, ?, strftime('%Y-%m-%d %H:%M:%f','now'))`,
+		entry.Command, entry.Kind, entry.Action, string(stages),
+	); err != nil {
+		return fmt.Errorf("insert history: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM command_history
+		  WHERE id NOT IN (
+			SELECT id FROM command_history ORDER BY id DESC LIMIT ?
+		  )`, history.RetentionLimit,
+	); err != nil {
+		return fmt.Errorf("prune history: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit history append: %w", err)
+	}
+	return nil
+}
+
+// ListHistory returns retained completion snapshots newest first.
+func (s *SQLite) ListHistory() ([]history.Entry, error) {
+	rows, err := s.db.Query(
+		`SELECT id, command, kind, action, stages_json, created_at
+		   FROM command_history ORDER BY id DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list history: %w", err)
+	}
+	defer rows.Close()
+	var entries []history.Entry
+	for rows.Next() {
+		var entry history.Entry
+		var stagesJSON string
+		if err := rows.Scan(&entry.ID, &entry.Command, &entry.Kind, &entry.Action, &stagesJSON, &entry.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan history: %w", err)
+		}
+		if err := json.Unmarshal([]byte(stagesJSON), &entry.Stages); err != nil {
+			return nil, fmt.Errorf("decode history #%d: %w", entry.ID, err)
+		}
+		if err := entry.Validate(); err != nil {
+			return nil, fmt.Errorf("decode history #%d: %w", entry.ID, err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list history: %w", err)
+	}
+	return entries, nil
+}
+
+// DeleteHistory removes one event without affecting source patterns.
+func (s *SQLite) DeleteHistory(id int64) error {
+	res, err := s.db.Exec(`DELETE FROM command_history WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete history: %w", err)
+	}
+	if err := checkAffected(res); err != nil {
+		return fmt.Errorf("delete history: %w", err)
 	}
 	return nil
 }

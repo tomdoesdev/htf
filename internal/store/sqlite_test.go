@@ -2,11 +2,13 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 )
 
@@ -114,6 +116,65 @@ func TestTouchReordersList(t *testing.T) {
 	ps, _ = s.List()
 	if ps[0].Command != "first" {
 		t.Errorf("expected recently used first, got %q", ps[0].Command)
+	}
+}
+
+func TestHistoryRoundtripOrderingAndDelete(t *testing.T) {
+	s := testStore(t)
+	source := pattern.Pattern{ID: 12, Command: "echo {{value}}", Description: "print value", Tags: []string{"echo"}}
+	first := history.Single(source, map[string]string{"value": "one"}, "echo one").WithAction(history.ActionStdout)
+	second := history.Single(source, map[string]string{"value": "two"}, "echo two").WithAction(history.ActionClipboard)
+	if err := s.AppendHistory(first); err != nil {
+		t.Fatalf("append first: %v", err)
+	}
+	if err := s.AppendHistory(second); err != nil {
+		t.Fatalf("append second: %v", err)
+	}
+
+	entries, err := s.ListHistory()
+	if err != nil {
+		t.Fatalf("list history: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Command != "echo two" || entries[1].Command != "echo one" {
+		t.Fatalf("history order = %+v", entries)
+	}
+	if entries[0].Action != history.ActionClipboard || entries[0].CreatedAt.IsZero() {
+		t.Fatalf("history metadata = %+v", entries[0])
+	}
+	if got := entries[0].Stages[0].Values["value"]; got != "two" {
+		t.Fatalf("decoded stage value = %q", got)
+	}
+	if err := s.DeleteHistory(entries[0].ID); err != nil {
+		t.Fatalf("delete history: %v", err)
+	}
+	entries, _ = s.ListHistory()
+	if len(entries) != 1 || entries[0].Command != "echo one" {
+		t.Fatalf("history after delete = %+v", entries)
+	}
+	if err := s.DeleteHistory(999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete missing history error = %v", err)
+	}
+}
+
+func TestHistoryRetentionKeepsLatestEvents(t *testing.T) {
+	s := testStore(t)
+	source := pattern.Pattern{Command: "echo value"}
+	for i := 0; i < history.RetentionLimit+1; i++ {
+		command := fmt.Sprintf("echo value-%d", i)
+		entry := history.Single(source, nil, command).WithAction(history.ActionStdout)
+		if err := s.AppendHistory(entry); err != nil {
+			t.Fatalf("append history %d: %v", i, err)
+		}
+	}
+	entries, err := s.ListHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != history.RetentionLimit {
+		t.Fatalf("retained %d entries, want %d", len(entries), history.RetentionLimit)
+	}
+	if entries[0].Command != "echo value-1000" || entries[len(entries)-1].Command != "echo value-1" {
+		t.Fatalf("retention bounds = %q ... %q", entries[0].Command, entries[len(entries)-1].Command)
 	}
 }
 
@@ -235,5 +296,33 @@ func TestMigrationFromV1Schema(t *testing.T) {
 	}
 	if err := s.Touch(ps[0].ID); err != nil {
 		t.Errorf("usage columns missing after migration: %v", err)
+	}
+}
+
+func TestMigrationFromV2AddsEmptyHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	first, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Add(pattern.Pattern{Command: "existing"}); err != nil {
+		t.Fatal(err)
+	}
+	first.db.Exec(`DROP TABLE command_history`)
+	first.db.Exec(`PRAGMA user_version = 2`)
+	first.Close()
+
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("migrate v2: %v", err)
+	}
+	defer s.Close()
+	patterns, err := s.List()
+	if err != nil || len(patterns) != 1 || patterns[0].Command != "existing" {
+		t.Fatalf("patterns after migration = %+v, %v", patterns, err)
+	}
+	entries, err := s.ListHistory()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("initial history = %+v, %v", entries, err)
 	}
 }

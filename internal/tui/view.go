@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 )
 
@@ -63,11 +64,13 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 		if p.HasPlaceholders() {
 			return m, emit(openFillMsg{pattern: p})
 		}
-		return m, emit(selectPatternMsg{id: p.ID, command: pattern.Fill(p.Command, nil)})
+		command := pattern.Fill(p.Command, nil)
+		return m, emit(completeCommandMsg{entry: history.Single(p, nil, command)})
 
 	case key.Matches(keyMsg, viewKeys.Copy):
 		if p, ok := m.current(); ok {
-			return m, emit(copyCommandMsg{command: pattern.Fill(p.Command, nil)})
+			command := pattern.Fill(p.Command, nil)
+			return m, emit(copyCommandMsg{entry: history.Single(p, nil, command)})
 		}
 		return m, nil
 
@@ -88,6 +91,9 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 
 	case key.Matches(keyMsg, viewKeys.Build):
 		return m, emit(openBuilderMsg{})
+
+	case key.Matches(keyMsg, viewKeys.History):
+		return m, emit(openHistoryMsg{})
 
 	case key.Matches(keyMsg, viewKeys.Clear):
 		if m.clearSearch() {

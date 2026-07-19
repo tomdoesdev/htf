@@ -10,16 +10,17 @@ import "github.com/charmbracelet/bubbles/key"
 // --- view screen -----------------------------------------------------
 
 type viewKeyMap struct {
-	Up     key.Binding
-	Down   key.Binding
-	Select key.Binding
-	Copy   key.Binding
-	Add    key.Binding
-	Edit   key.Binding
-	Delete key.Binding
-	Build  key.Binding
-	Clear  key.Binding
-	Quit   key.Binding
+	Up      key.Binding
+	Down    key.Binding
+	Select  key.Binding
+	Copy    key.Binding
+	Add     key.Binding
+	Edit    key.Binding
+	Delete  key.Binding
+	Build   key.Binding
+	History key.Binding
+	Clear   key.Binding
+	Quit    key.Binding
 }
 
 var viewKeys = viewKeyMap{
@@ -55,6 +56,10 @@ var viewKeys = viewKeyMap{
 		key.WithKeys("ctrl+b"),
 		key.WithHelp("ctrl+b", "build pipeline"),
 	),
+	History: key.NewBinding(
+		key.WithKeys("ctrl+h"),
+		key.WithHelp("ctrl+h", "history"),
+	),
 	Clear: key.NewBinding(
 		key.WithKeys("esc"),
 		key.WithHelp("esc", "clear/quit"),
@@ -66,15 +71,43 @@ var viewKeys = viewKeyMap{
 }
 
 func (k viewKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Select, k.Copy, k.Build, k.Add, k.Edit, k.Delete}
+	return []key.Binding{k.Select, k.Copy, k.Build, k.History, k.Add, k.Edit, k.Delete}
 }
 
 func (k viewKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Select, k.Copy},
-		{k.Build, k.Add, k.Edit, k.Delete},
+		{k.Build, k.History, k.Add, k.Edit, k.Delete},
 		{k.Clear, k.Quit},
 	}
+}
+
+// --- command history -------------------------------------------------
+
+type historyKeyMap struct {
+	Up     key.Binding
+	Down   key.Binding
+	Reuse  key.Binding
+	Copy   key.Binding
+	Delete key.Binding
+	Back   key.Binding
+}
+
+var historyKeys = historyKeyMap{
+	Up:     key.NewBinding(key.WithKeys("up", "ctrl+p"), key.WithHelp("↑", "up")),
+	Down:   key.NewBinding(key.WithKeys("down", "ctrl+n"), key.WithHelp("↓", "down")),
+	Reuse:  key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "reuse")),
+	Copy:   key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy exact")),
+	Delete: key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "delete")),
+	Back:   key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear/back")),
+}
+
+func (k historyKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{k.Reuse, k.Copy, k.Delete, k.Back}
+}
+
+func (k historyKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{k.Up, k.Down, k.Reuse}, {k.Copy, k.Delete, k.Back}}
 }
 
 // --- pipeline builder ------------------------------------------------

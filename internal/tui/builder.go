@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 	commandpipeline "htf/internal/pipeline"
 )
@@ -22,21 +23,39 @@ const (
 // builderModel owns the session-only pipeline and the searchable library used
 // to append stages. Persistence and clipboard side effects stay at the root.
 type builderModel struct {
-	browser     patternBrowserModel
-	pipeline    commandpipeline.Pipeline
-	focus       builderFocus
-	stageCursor int
-	stageOffset int
-	stageHeight int
-	width       int
-	height      int
-	status      string
+	browser            patternBrowserModel
+	pipeline           commandpipeline.Pipeline
+	focus              builderFocus
+	stageCursor        int
+	stageOffset        int
+	stageHeight        int
+	width              int
+	height             int
+	status             string
+	returnTo           Screen
+	historicalDefaults bool
 }
 
 func newBuilderModel() builderModel {
-	m := builderModel{browser: newPatternBrowserModel()}
+	m := builderModel{browser: newPatternBrowserModel(), returnTo: ScreenView}
 	m.setFocus(builderLibraryFocus)
 	return m
+}
+
+// loadHistory replaces this temporary builder with a historical working copy.
+// The root retains the user's normal builder separately until this copy closes.
+func (m *builderModel) loadHistory(entry history.Entry) {
+	m.pipeline = commandpipeline.Pipeline{}
+	for _, stage := range entry.Stages {
+		m.pipeline.Add(stage.Pattern, stage.Values)
+	}
+	m.returnTo = ScreenHistory
+	m.historicalDefaults = true
+	m.stageCursor = 0
+	m.stageOffset = 0
+	m.status = "historical pipeline loaded"
+	m.setFocus(builderPipelineFocus)
+	m.layout()
 }
 
 func (m *builderModel) setPatterns(patterns []pattern.Pattern) {
@@ -129,18 +148,16 @@ func (m builderModel) update(msg tea.Msg) (builderModel, tea.Cmd) {
 			m.status = "pipeline is empty"
 			return m, nil
 		}
-		ids := make([]int64, 0, m.pipeline.Len())
-		for _, stage := range m.pipeline.Stages() {
-			ids = append(ids, stage.Pattern().ID)
-		}
-		return m, emit(selectPipelineMsg{ids: ids, command: m.pipeline.Command()})
+		command := m.pipeline.Command()
+		return m, emit(completeCommandMsg{entry: history.Pipeline(m.pipeline.Stages(), command)})
 
 	case key.Matches(keyMsg, builderCommonKeys.Copy):
 		if m.pipeline.Len() == 0 {
 			m.status = "pipeline is empty"
 			return m, nil
 		}
-		return m, emit(copyCommandMsg{command: m.pipeline.Command(), quit: true})
+		command := m.pipeline.Command()
+		return m, emit(copyCommandMsg{entry: history.Pipeline(m.pipeline.Stages(), command), quit: true})
 
 	case key.Matches(keyMsg, builderCommonKeys.Switch):
 		m.toggleFocus()
@@ -150,7 +167,7 @@ func (m builderModel) update(msg tea.Msg) (builderModel, tea.Cmd) {
 		if m.browser.clearSearch() {
 			return m, nil
 		}
-		return m, emit(closeBuilderMsg{})
+		return m, emit(closeBuilderMsg{returnTo: m.returnTo})
 	}
 
 	if m.focus == builderLibraryFocus {
@@ -210,9 +227,10 @@ func (m builderModel) updatePipeline(keyMsg tea.KeyMsg) (builderModel, tea.Cmd) 
 			return m, nil
 		}
 		return m, emit(openStageFillMsg{
-			pattern: stage.Pattern(),
-			values:  stage.Values(),
-			index:   m.stageCursor,
+			pattern:    stage.Pattern(),
+			values:     stage.Values(),
+			index:      m.stageCursor,
+			historical: m.historicalDefaults,
 		})
 	case key.Matches(keyMsg, builderPipelineKeys.Remove):
 		if m.pipeline.Remove(m.stageCursor) {

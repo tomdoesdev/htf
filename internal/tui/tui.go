@@ -3,7 +3,7 @@
 // Architecture: App is the root model. It owns the store, routes
 // messages, and switches between screens. Each screen is a self-
 // contained sub-model (viewModel, formModel) that communicates intent
-// back to the root via typed messages (selectPatternMsg, saveRequestMsg,
+// back to the root via typed messages (completeCommandMsg, saveRequestMsg,
 // …) rather than touching the store directly. Adding a screen means:
 // a new sub-model + keymap, a Screen constant, and a routing case here.
 package tui
@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/bubbles/help"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"htf/internal/history"
 	"htf/internal/pattern"
 	"htf/internal/store"
 )
@@ -29,6 +30,7 @@ const (
 	ScreenEdit
 	ScreenFill
 	ScreenBuild
+	ScreenHistory
 )
 
 func (s Screen) title() string {
@@ -41,6 +43,8 @@ func (s Screen) title() string {
 		return "htf · fill in the blanks"
 	case ScreenBuild:
 		return "htf · build pipeline"
+	case ScreenHistory:
+		return "htf · command history"
 	default:
 		return "htf · how the f*ck do i…"
 	}
@@ -49,21 +53,16 @@ func (s Screen) title() string {
 // --- messages --------------------------------------------------------
 
 type (
-	patternsMsg      []pattern.Pattern
-	errMsg           struct{ err error }
-	savedMsg         struct{}
-	deletedMsg       struct{}
-	selectPatternMsg struct {
-		id      int64
-		command string
-	}
-	selectPipelineMsg struct {
-		ids     []int64
-		command string
-	}
-	copyCommandMsg struct {
-		command string
-		quit    bool
+	patternsMsg        []pattern.Pattern
+	historyMsg         []history.Entry
+	errMsg             struct{ err error }
+	savedMsg           struct{}
+	deletedMsg         struct{}
+	historyDeletedMsg  struct{}
+	completeCommandMsg struct{ entry history.Entry }
+	copyCommandMsg     struct {
+		entry history.Entry
+		quit  bool
 	}
 	copyResultMsg struct {
 		err  error
@@ -72,21 +71,26 @@ type (
 	openFormMsg      struct{ edit *pattern.Pattern }
 	openFillMsg      struct{ pattern pattern.Pattern }
 	openBuilderMsg   struct{}
-	closeBuilderMsg  struct{}
+	closeBuilderMsg  struct{ returnTo Screen }
+	openHistoryMsg   struct{}
+	closeHistoryMsg  struct{}
+	reuseHistoryMsg  struct{ entry history.Entry }
 	openStageFillMsg struct {
-		pattern pattern.Pattern
-		values  map[string]string
-		index   int
+		pattern    pattern.Pattern
+		values     map[string]string
+		index      int
+		historical bool
 	}
 	stageFilledMsg struct {
 		pattern pattern.Pattern
 		values  map[string]string
 		index   int
 	}
-	closeFillMsg     struct{ returnTo Screen }
-	closeFormMsg     struct{}
-	saveRequestMsg   struct{ pattern pattern.Pattern }
-	deleteRequestMsg struct{ id int64 }
+	closeFillMsg            struct{ returnTo Screen }
+	closeFormMsg            struct{}
+	saveRequestMsg          struct{ pattern pattern.Pattern }
+	deleteRequestMsg        struct{ id int64 }
+	deleteHistoryRequestMsg struct{ id int64 }
 )
 
 // emit wraps a message in a tea.Cmd so sub-models can signal the root.
@@ -98,13 +102,15 @@ func emit(msg tea.Msg) tea.Cmd {
 
 // App is the root Bubble Tea model.
 type App struct {
-	store   store.Store
-	screen  Screen
-	view    viewModel
-	form    formModel
-	fill    fillModel
-	builder builderModel
-	help    help.Model
+	store        store.Store
+	screen       Screen
+	view         viewModel
+	form         formModel
+	fill         fillModel
+	builder      builderModel
+	history      historyModel
+	builderDraft *builderModel
+	help         help.Model
 
 	width  int
 	height int
@@ -127,13 +133,14 @@ func New(s store.Store) App {
 		form:           newFormModel(),
 		fill:           newFillModel(),
 		builder:        newBuilderModel(),
+		history:        newHistoryModel(),
 		help:           help.New(),
 		writeClipboard: clipboard.WriteAll,
 	}
 }
 
 func (a App) Init() tea.Cmd {
-	return a.loadPatterns()
+	return tea.Batch(a.loadPatterns(), a.loadHistory())
 }
 
 func (a App) loadPatterns() tea.Cmd {
@@ -143,6 +150,16 @@ func (a App) loadPatterns() tea.Cmd {
 			return errMsg{err}
 		}
 		return patternsMsg(ps)
+	}
+}
+
+func (a App) loadHistory() tea.Cmd {
+	return func() tea.Msg {
+		entries, err := a.store.ListHistory()
+		if err != nil {
+			return errMsg{err}
+		}
+		return historyMsg(entries)
 	}
 }
 
@@ -171,36 +188,34 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.builder.setPatterns(msg)
 		return a, nil
 
+	case historyMsg:
+		a.history.setEntries(msg)
+		return a, nil
+
 	// --- intents from sub-models --------------------------------
 
-	case selectPatternMsg:
-		a.Selected = msg.command
-		id := msg.id
+	case completeCommandMsg:
+		entry := msg.entry.WithAction(history.ActionStdout)
+		a.Selected = entry.Command
 		return a, func() tea.Msg {
-			// Best-effort usage bump; selection shouldn't fail on it.
-			_ = a.store.Touch(id)
-			return tea.Quit()
-		}
-
-	case selectPipelineMsg:
-		a.Selected = msg.command
-		ids := append([]int64(nil), msg.ids...)
-		return a, func() tea.Msg {
-			// Every occurrence counts as a use; failures remain best effort so
-			// a stale/deleted source cannot prevent output of its snapshot.
-			for _, id := range ids {
+			// History and usage are best effort: neither a stale source nor a
+			// persistence failure may prevent the requested stdout completion.
+			_ = a.store.AppendHistory(entry)
+			for _, id := range entry.PatternIDs() {
 				_ = a.store.Touch(id)
 			}
 			return tea.Quit()
 		}
 
 	case copyCommandMsg:
-		return a, a.copyCommand(msg.command, msg.quit)
+		return a, a.copyCommand(msg.entry, msg.quit)
 
 	case copyResultMsg:
 		if msg.err != nil {
 			if a.screen == ScreenView {
 				a.view.status = "copy failed: " + msg.err.Error()
+			} else if a.screen == ScreenHistory {
+				a.history.status = "copy failed: " + msg.err.Error()
 			} else {
 				a.err = fmt.Errorf("copy failed: %w", msg.err)
 			}
@@ -209,8 +224,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.quit {
 			return a, tea.Quit
 		}
-		a.view.status = "copied to clipboard ✓"
-		return a, nil
+		if a.screen == ScreenHistory {
+			a.history.status = "copied to clipboard ✓"
+		} else {
+			a.view.status = "copied to clipboard ✓"
+		}
+		return a, a.loadHistory()
 
 	case openFormMsg:
 		if msg.edit != nil {
@@ -231,12 +250,51 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case closeBuilderMsg:
+		if msg.returnTo == ScreenHistory && a.builderDraft != nil {
+			a.builder = *a.builderDraft
+			a.builder.setPatterns(a.view.all)
+			a.builderDraft = nil
+		}
+		a.screen = msg.returnTo
+		return a, nil
+
+	case openHistoryMsg:
+		a.screen = ScreenHistory
+		return a, a.loadHistory()
+
+	case closeHistoryMsg:
 		a.screen = ScreenView
 		return a, nil
 
+	case reuseHistoryMsg:
+		entry := msg.entry.Clone()
+		if entry.Kind == history.KindPipeline {
+			draft := a.builder
+			draft.pipeline = a.builder.pipeline.Clone()
+			a.builderDraft = &draft
+			temporary := newBuilderModel()
+			temporary.setPatterns(a.view.all)
+			temporary.setSize(a.builder.width, a.builder.height)
+			temporary.loadHistory(entry)
+			a.builder = temporary
+			a.screen = ScreenBuild
+			return a, nil
+		}
+		stage := entry.Stages[0]
+		if stage.Pattern.HasPlaceholders() {
+			a.fill.loadHistory(stage.Pattern, stage.Values)
+			a.screen = ScreenFill
+			return a, nil
+		}
+		return a, emit(completeCommandMsg{entry: entry})
+
 	case openStageFillMsg:
 		a.screen = ScreenFill
-		a.fill.loadStage(msg.pattern, msg.values, msg.index)
+		if msg.historical {
+			a.fill.loadHistoricalStage(msg.pattern, msg.values, msg.index)
+		} else {
+			a.fill.loadStage(msg.pattern, msg.values, msg.index)
+		}
 		return a, nil
 
 	case stageFilledMsg:
@@ -258,6 +316,13 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case deleteRequestMsg:
 		return a, a.delete(msg.id)
 
+	case deleteHistoryRequestMsg:
+		return a, a.deleteHistory(msg.id)
+
+	case historyDeletedMsg:
+		a.screen = ScreenHistory
+		return a, a.loadHistory()
+
 	case savedMsg, deletedMsg:
 		a.screen = ScreenView
 		return a, a.loadPatterns()
@@ -274,15 +339,23 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.fill, cmd = a.fill.update(msg)
 	case ScreenBuild:
 		a.builder, cmd = a.builder.update(msg)
+	case ScreenHistory:
+		a.history, cmd = a.history.update(msg)
 	}
 	return a, cmd
 }
 
 // copyCommand performs clipboard I/O outside Update and reports whether the
 // initiating screen should exit once the copy has completed successfully.
-func (a App) copyCommand(command string, quit bool) tea.Cmd {
+func (a App) copyCommand(entry history.Entry, quit bool) tea.Cmd {
 	return func() tea.Msg {
-		return copyResultMsg{err: a.writeClipboard(command), quit: quit}
+		if err := a.writeClipboard(entry.Command); err != nil {
+			return copyResultMsg{err: err, quit: quit}
+		}
+		// Only successful clipboard writes become history. Persistence remains
+		// best effort because the user's clipboard action already succeeded.
+		_ = a.store.AppendHistory(entry.WithAction(history.ActionClipboard))
+		return copyResultMsg{quit: quit}
 	}
 }
 
@@ -310,6 +383,15 @@ func (a App) delete(id int64) tea.Cmd {
 	}
 }
 
+func (a App) deleteHistory(id int64) tea.Cmd {
+	return func() tea.Msg {
+		if err := a.store.DeleteHistory(id); err != nil {
+			return errMsg{err}
+		}
+		return historyDeletedMsg{}
+	}
+}
+
 // layout distributes the window size to sub-models.
 func (a *App) layout() {
 	// Horizontal/vertical space consumed by the app frame.
@@ -325,6 +407,7 @@ func (a *App) layout() {
 	a.fill.setSize(innerW)
 	// Builder receives the body height after title and help chrome.
 	a.builder.setSize(innerW, max(1, innerH-3))
+	a.history.setSize(innerW, listHeight)
 	a.help.Width = innerW
 }
 
@@ -356,6 +439,13 @@ func (a App) View() string {
 			helpView = a.help.View(builderPipelineKeys)
 		} else {
 			helpView = a.help.View(builderLibraryKeys)
+		}
+	case ScreenHistory:
+		body = a.history.view()
+		if a.history.confirmDelete {
+			helpView = a.help.View(confirmKeys)
+		} else {
+			helpView = a.help.View(historyKeys)
 		}
 	}
 
