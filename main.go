@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -17,7 +18,6 @@ import (
 	patternsearch "htf/internal/search"
 	"htf/internal/store"
 	"htf/internal/tui"
-	"htf/pkg/xdgbd"
 )
 
 func main() {
@@ -155,8 +155,6 @@ func (a application) runAdd(_ context.Context, c *cli.Command) error {
 }
 
 // openStore resolves the database path and opens the SQLite store.
-// Swapping in another backend (e.g. Turso/libsql) only requires
-// returning a different store.Store implementation here.
 func openStore() (store.Store, error) {
 	path, err := dbPath()
 	if err != nil {
@@ -172,11 +170,7 @@ func dbPath() (string, error) {
 		}
 		return p, nil
 	}
-	dirs, err := xdgbd.New("htf")
-	if err != nil {
-		return "", err
-	}
-	stateDir, err := dirs.State.Path()
+	stateDir, err := stateDirectory()
 	if err != nil {
 		return "", fmt.Errorf("resolve state directory: %w", err)
 	}
@@ -185,6 +179,27 @@ func dbPath() (string, error) {
 		return "", fmt.Errorf("create state directory: %w", err)
 	}
 	return statePath, nil
+}
+
+// stateDirectory resolves the one platform state location htf needs without
+// carrying a general-purpose filesystem abstraction.
+func stateDirectory() (string, error) {
+	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "htf"), nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			base = filepath.Join(home, "AppData", "Local")
+		}
+		return filepath.Join(base, "htf"), nil
+	}
+	return filepath.Join(home, ".local", "state", "htf"), nil
 }
 
 func (a application) runList(_ context.Context, _ *cli.Command) error {
@@ -286,7 +301,7 @@ func (a application) runImport(_ context.Context, c *cli.Command) error {
 		return fmt.Errorf("usage: htf import <file|->")
 	}
 
-	var r io.Reader = a.stdin
+	r := a.stdin
 	if src != "-" {
 		f, err := os.Open(src)
 		if err != nil {

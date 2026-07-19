@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -270,21 +269,6 @@ func (s *SQLite) DeleteHistory(id int64) error {
 	return nil
 }
 
-// Get fetches a pattern by ID.
-func (s *SQLite) Get(id int64) (pattern.Pattern, error) {
-	row := s.db.QueryRow(
-		`SELECT id, command, description, tags FROM patterns WHERE id = ?`, id,
-	)
-	p, err := scanPattern(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return pattern.Pattern{}, ErrNotFound
-	}
-	if err != nil {
-		return pattern.Pattern{}, fmt.Errorf("get pattern: %w", err)
-	}
-	return p, nil
-}
-
 // List returns all patterns, recently used first and then newest first.
 func (s *SQLite) List() ([]pattern.Pattern, error) {
 	rows, err := s.db.Query(
@@ -364,27 +348,15 @@ func (s *SQLite) Merge(incoming []pattern.Pattern) (ImportResult, error) {
 // Close releases the database handle.
 func (s *SQLite) Close() error { return s.db.Close() }
 
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-func scanPattern(sc scanner) (pattern.Pattern, error) {
-	var p pattern.Pattern
-	var tags string
-	if err := sc.Scan(&p.ID, &p.Command, &p.Description, &tags); err != nil {
-		return pattern.Pattern{}, err
-	}
-	p.Tags = pattern.ParseTags(tags)
-	return p, nil
-}
-
 func collect(rows *sql.Rows) ([]pattern.Pattern, error) {
 	var out []pattern.Pattern
 	for rows.Next() {
-		p, err := scanPattern(rows)
-		if err != nil {
+		var p pattern.Pattern
+		var tags string
+		if err := rows.Scan(&p.ID, &p.Command, &p.Description, &tags); err != nil {
 			return nil, err
 		}
+		p.Tags = pattern.ParseTags(tags)
 		out = append(out, p)
 	}
 	return out, rows.Err()

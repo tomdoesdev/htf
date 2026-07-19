@@ -34,10 +34,11 @@ func TestRoundtrip(t *testing.T) {
 		t.Fatalf("add: %v", err)
 	}
 
-	got, err := s.Get(id)
-	if err != nil {
-		t.Fatalf("get: %v", err)
+	patterns, err := s.List()
+	if err != nil || len(patterns) != 1 {
+		t.Fatalf("list after add: %+v, %v", patterns, err)
 	}
+	got := patterns[0]
 	if got.Command != "grep -rn TODO ." || got.Description != "find todos" {
 		t.Errorf("unexpected pattern: %+v", got)
 	}
@@ -50,7 +51,11 @@ func TestRoundtrip(t *testing.T) {
 	if err := s.Update(got); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	got2, _ := s.Get(id)
+	patterns, err = s.List()
+	if err != nil || len(patterns) != 1 {
+		t.Fatalf("list after update: %+v, %v", patterns, err)
+	}
+	got2 := patterns[0]
 	if got2.Command != "grep -rin TODO ." || len(got2.Tags) != 1 {
 		t.Errorf("update not applied: %+v", got2)
 	}
@@ -58,8 +63,9 @@ func TestRoundtrip(t *testing.T) {
 	if err := s.Delete(id); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
-		t.Errorf("expected ErrNotFound, got %v", err)
+	patterns, err = s.List()
+	if err != nil || len(patterns) != 0 {
+		t.Errorf("list after delete: %+v, %v", patterns, err)
 	}
 }
 

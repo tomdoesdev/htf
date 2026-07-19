@@ -1,6 +1,4 @@
-// Package store abstracts pattern persistence. The TUI and CLI only
-// depend on the Store interface, so swapping SQLite for Turso/libsql
-// (or anything else) means adding one file that satisfies Store.
+// Package store persists htf patterns and command history.
 package store
 
 import (
@@ -28,8 +26,6 @@ type Store interface {
 	Update(p pattern.Pattern) error
 	// Delete removes a pattern by ID.
 	Delete(id int64) error
-	// Get fetches a single pattern by ID.
-	Get(id int64) (pattern.Pattern, error)
 	// List returns all patterns, most recently used first.
 	List() ([]pattern.Pattern, error)
 	// Touch records that a pattern was used (affects List ordering).

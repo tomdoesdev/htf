@@ -211,25 +211,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.copyCommand(msg.entry, msg.quit)
 
 	case copyResultMsg:
-		if msg.err != nil {
-			if a.screen == ScreenView {
-				a.view.status = "copy failed: " + msg.err.Error()
-			} else if a.screen == ScreenHistory {
-				a.history.status = "copy failed: " + msg.err.Error()
-			} else {
-				a.err = fmt.Errorf("copy failed: %w", msg.err)
-			}
-			return a, nil
-		}
-		if msg.quit {
-			return a, tea.Quit
-		}
-		if a.screen == ScreenHistory {
-			a.history.status = "copied to clipboard ✓"
-		} else {
-			a.view.status = "copied to clipboard ✓"
-		}
-		return a, a.loadHistory()
+		return a.handleCopyResult(msg)
 
 	case openFormMsg:
 		if msg.edit != nil {
@@ -267,26 +249,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case reuseHistoryMsg:
-		entry := msg.entry.Clone()
-		if entry.Kind == history.KindPipeline {
-			draft := a.builder
-			draft.pipeline = a.builder.pipeline.Clone()
-			a.builderDraft = &draft
-			temporary := newBuilderModel()
-			temporary.setPatterns(a.view.all)
-			temporary.setSize(a.builder.width, a.builder.height)
-			temporary.loadHistory(entry)
-			a.builder = temporary
-			a.screen = ScreenBuild
-			return a, nil
-		}
-		stage := entry.Stages[0]
-		if stage.Pattern.HasPlaceholders() {
-			a.fill.loadHistory(stage.Pattern, stage.Values)
-			a.screen = ScreenFill
-			return a, nil
-		}
-		return a, emit(completeCommandMsg{entry: entry})
+		return a.reuseHistory(msg.entry)
 
 	case openStageFillMsg:
 		a.screen = ScreenFill
@@ -328,7 +291,61 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.loadPatterns()
 	}
 
-	// Route everything else to the active screen.
+	return a.updateActiveScreen(msg)
+}
+
+// handleCopyResult keeps clipboard feedback and post-copy history refreshes
+// consistent while preserving screen-specific error presentation.
+func (a App) handleCopyResult(msg copyResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		switch a.screen {
+		case ScreenView:
+			a.view.status = "copy failed: " + msg.err.Error()
+		case ScreenHistory:
+			a.history.status = "copy failed: " + msg.err.Error()
+		default:
+			a.err = fmt.Errorf("copy failed: %w", msg.err)
+		}
+		return a, nil
+	}
+	if msg.quit {
+		return a, tea.Quit
+	}
+	if a.screen == ScreenHistory {
+		a.history.status = "copied to clipboard ✓"
+	} else {
+		a.view.status = "copied to clipboard ✓"
+	}
+	return a, a.loadHistory()
+}
+
+// reuseHistory restores a completed command without allowing temporary
+// historical pipeline edits to overwrite the user's in-progress draft.
+func (a App) reuseHistory(source history.Entry) (tea.Model, tea.Cmd) {
+	entry := source.Clone()
+	if entry.Kind == history.KindPipeline {
+		draft := a.builder
+		draft.pipeline = a.builder.pipeline.Clone()
+		a.builderDraft = &draft
+		temporary := newBuilderModel()
+		temporary.setPatterns(a.view.all)
+		temporary.setSize(a.builder.width, a.builder.height)
+		temporary.loadHistory(entry)
+		a.builder = temporary
+		a.screen = ScreenBuild
+		return a, nil
+	}
+	stage := entry.Stages[0]
+	if stage.Pattern.HasPlaceholders() {
+		a.fill.loadHistory(stage.Pattern, stage.Values)
+		a.screen = ScreenFill
+		return a, nil
+	}
+	return a, emit(completeCommandMsg{entry: entry})
+}
+
+// updateActiveScreen routes unhandled input to the currently visible model.
+func (a App) updateActiveScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch a.screen {
 	case ScreenView:

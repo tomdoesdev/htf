@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -98,5 +100,51 @@ func TestDBPathUsesStateDirectory(t *testing.T) {
 	want := filepath.Join(root, "htf", "htf.db")
 	if err != nil || got != want {
 		t.Fatalf("dbPath = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestDBPathUsesOverrideAndCreatesParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "custom.db")
+	t.Setenv("HTF_DB", path)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "ignored"))
+
+	got, err := dbPath()
+	if err != nil || got != path {
+		t.Fatalf("dbPath = %q, %v; want %q", got, err, path)
+	}
+	info, err := os.Stat(filepath.Dir(path))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("override parent was not created: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Fatalf("override parent mode = %o, want 700", info.Mode().Perm())
+	}
+}
+
+func TestDBPathIgnoresRelativeXDGStateHome(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HTF_DB", "")
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+
+	var want string
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", root)
+		t.Setenv("LOCALAPPDATA", root)
+		want = filepath.Join(root, "htf", "htf.db")
+	} else {
+		t.Setenv("HOME", root)
+		want = filepath.Join(root, ".local", "state", "htf", "htf.db")
+	}
+
+	got, err := dbPath()
+	if err != nil || got != want {
+		t.Fatalf("dbPath = %q, %v; want %q", got, err, want)
+	}
+	info, err := os.Stat(filepath.Dir(got))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("state directory was not created: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Fatalf("state directory mode = %o, want 700", info.Mode().Perm())
 	}
 }
