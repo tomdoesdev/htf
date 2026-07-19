@@ -31,6 +31,29 @@ func TestPlaceholdersDedup(t *testing.T) {
 	}
 }
 
+func TestPlaceholdersExcludeEnvironmentExpressions(t *testing.T) {
+	p := Pattern{Command: `ssh {{.env("USER")}}@{{server}}`}
+	phs := p.Placeholders()
+	if len(phs) != 1 || phs[0].Name != "server" {
+		t.Fatalf("environment expression should not become a fill field: %+v", phs)
+	}
+}
+
+func TestPlaceholderDefaultExpandsEnvironmentExpression(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	p := Pattern{Command: `ssh {{username:.env("HTF_TEST_USER")}}@{{server:localhost}}`}
+	phs := p.Placeholders()
+	if len(phs) != 2 {
+		t.Fatalf("expected 2 placeholders, got %d: %+v", len(phs), phs)
+	}
+	if phs[0].Name != "username" || phs[0].Default != "alice" {
+		t.Errorf("environment-backed default = %+v, want username/alice", phs[0])
+	}
+	if phs[1].Name != "server" || phs[1].Default != "localhost" {
+		t.Errorf("literal default = %+v, want server/localhost", phs[1])
+	}
+}
+
 func TestNoPlaceholders(t *testing.T) {
 	p := Pattern{Command: "echo '{{not valid syntax'"}
 	if p.HasPlaceholders() {
@@ -81,5 +104,47 @@ func TestFillPreviewShowsMissing(t *testing.T) {
 	want := "mv a.txt ⟨dst⟩"
 	if got != want {
 		t.Errorf("FillPreview = %q, want %q", got, want)
+	}
+}
+
+func TestFillExpandsEnvironmentVariables(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	command := `ssh {{ .env("HTF_TEST_USER") }}@{{server}}`
+	want := "ssh alice@example.com"
+
+	if got := Fill(command, map[string]string{"server": "example.com"}); got != want {
+		t.Errorf("Fill = %q, want %q", got, want)
+	}
+	if got := FillPreview(command, map[string]string{"server": "example.com"}); got != want {
+		t.Errorf("FillPreview = %q, want %q", got, want)
+	}
+}
+
+func TestFillUsesAndOverridesEnvironmentBackedDefault(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	command := `ssh {{username:.env("HTF_TEST_USER")}}@{{server:localhost}}`
+
+	if got := Fill(command, nil); got != "ssh alice@localhost" {
+		t.Errorf("Fill with environment default = %q", got)
+	}
+	values := map[string]string{"username": "bob", "server": "example.com"}
+	if got := Fill(command, values); got != "ssh bob@example.com" {
+		t.Errorf("Fill with overrides = %q", got)
+	}
+}
+
+func TestFillExpandsEnvironmentWithinComposedDefault(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	command := `echo {{home:/Users/.env("HTF_TEST_USER")/src}}`
+	if got := Fill(command, nil); got != "echo /Users/alice/src" {
+		t.Errorf("Fill with composed default = %q", got)
+	}
+}
+
+func TestFillExpandsUndefinedEnvironmentVariableToEmpty(t *testing.T) {
+	const variable = "HTF_TEST_VARIABLE_THAT_IS_NOT_SET"
+	t.Setenv(variable, "")
+	if got := Fill(`echo {{.env("`+variable+`")}}`, nil); got != "echo " {
+		t.Errorf("Fill = %q, want an empty environment value", got)
 	}
 }

@@ -1,6 +1,7 @@
 package pattern
 
 import (
+	"os"
 	"regexp"
 	"strings"
 )
@@ -9,11 +10,33 @@ import (
 //
 //	tar -xzvf {{archive}}
 //	kubectl logs -n {{namespace:default}} {{pod}}
+//	ssh {{username:.env("USER")}}@{{server:localhost}}
 //
-// {{name}} marks a blank; {{name:default}} pre-fills it. The TUI opens
-// a fill screen for these before handing the command back.
+// {{name}} marks a blank, {{name:default}} gives it a default, and
+// .env("NAME") resolves an environment variable at render time. Environment
+// expressions can stand alone or be used within a field's default value.
 
-var placeholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+?)\s*(?::([^{}]*))?\}\}`)
+var (
+	templateTokenRe   = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
+	placeholderNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	envCallRe         = regexp.MustCompile(`\.env\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)`)
+	envExpressionRe   = regexp.MustCompile(`^\.env\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)$`)
+)
+
+type templateTokenKind uint8
+
+const (
+	placeholderToken templateTokenKind = iota
+	environmentToken
+)
+
+// templateToken is the parsed representation of one {{...}} construct.
+// Invalid constructs are deliberately left untouched by the renderer.
+type templateToken struct {
+	kind       templateTokenKind
+	name       string
+	defaultRaw string
+}
 
 // Placeholder is a single named blank in a command template.
 type Placeholder struct {
@@ -21,65 +44,116 @@ type Placeholder struct {
 	Default string
 }
 
-// Placeholders extracts the placeholders from the command in order of
-// first appearance, de-duplicated by name. The first non-empty default
-// wins for repeated names.
+// Placeholders extracts fill fields from the command in order of first
+// appearance, excluding standalone expressions. Repeated names are
+// de-duplicated and use the first non-empty evaluated default.
 func (p Pattern) Placeholders() []Placeholder {
-	matches := placeholderRe.FindAllStringSubmatch(p.Command, -1)
+	matches := templateTokenRe.FindAllString(p.Command, -1)
 	if len(matches) == 0 {
 		return nil
 	}
+
 	seen := make(map[string]int, len(matches))
 	out := make([]Placeholder, 0, len(matches))
-	for _, m := range matches {
-		name, def := m[1], m[2]
-		if idx, ok := seen[name]; ok {
-			if out[idx].Default == "" && def != "" {
-				out[idx].Default = def
+	for _, match := range matches {
+		token, ok := parseTemplateToken(match)
+		if !ok || token.kind != placeholderToken {
+			continue
+		}
+
+		defaultValue := expandEnvironmentCalls(token.defaultRaw)
+		if idx, exists := seen[token.name]; exists {
+			if out[idx].Default == "" && defaultValue != "" {
+				out[idx].Default = defaultValue
 			}
 			continue
 		}
-		seen[name] = len(out)
-		out = append(out, Placeholder{Name: name, Default: def})
+		seen[token.name] = len(out)
+		out = append(out, Placeholder{Name: token.name, Default: defaultValue})
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
-// HasPlaceholders reports whether the command contains any blanks.
+// HasPlaceholders reports whether the command contains any user-fillable
+// fields. Automatic expressions alone do not require the fill screen.
 func (p Pattern) HasPlaceholders() bool {
-	return placeholderRe.MatchString(p.Command)
+	for _, match := range templateTokenRe.FindAllString(p.Command, -1) {
+		if token, ok := parseTemplateToken(match); ok && token.kind == placeholderToken {
+			return true
+		}
+	}
+	return false
 }
 
-// Fill substitutes values into the command. Every occurrence of a named
-// placeholder is replaced with values[name]; names missing from the map
-// fall back to their declared default.
+// Fill renders a command template. Named placeholders use values[name] or
+// their evaluated default, while standalone expressions resolve directly.
 func Fill(command string, values map[string]string) string {
+	return renderTemplate(command, values, false)
+}
+
+// FillPreview is Fill, but fields without a value or default render as
+// ⟨name⟩ so the fill screen can show what's still missing.
+func FillPreview(command string, values map[string]string) string {
+	return renderTemplate(command, values, true)
+}
+
+// renderTemplate resolves all supported token types in a single pass. Parsing
+// each complete token avoids collisions between field and expression syntax.
+func renderTemplate(command string, values map[string]string, preview bool) string {
 	defaults := placeholderDefaults(command)
-	return placeholderRe.ReplaceAllStringFunc(command, func(m string) string {
-		sub := placeholderRe.FindStringSubmatch(m)
-		name := sub[1]
-		if v, ok := values[name]; ok {
-			return v
+	return templateTokenRe.ReplaceAllStringFunc(command, func(match string) string {
+		token, ok := parseTemplateToken(match)
+		if !ok {
+			return match
 		}
-		return defaults[name]
+		if token.kind == environmentToken {
+			return os.Getenv(token.name)
+		}
+		if value, exists := values[token.name]; exists && (!preview || strings.TrimSpace(value) != "") {
+			return value
+		}
+		if defaultValue := defaults[token.name]; defaultValue != "" {
+			return defaultValue
+		}
+		if preview {
+			return "⟨" + token.name + "⟩"
+		}
+		return ""
 	})
 }
 
-// FillPreview is Fill, but names without a value or default render as
-// ⟨name⟩ so the fill screen can show a live preview of what's missing.
-func FillPreview(command string, values map[string]string) string {
-	defaults := placeholderDefaults(command)
-	return placeholderRe.ReplaceAllStringFunc(command, func(m string) string {
-		sub := placeholderRe.FindStringSubmatch(m)
-		name := sub[1]
-		if v, ok := values[name]; ok && strings.TrimSpace(v) != "" {
-			return v
-		}
-		def := defaults[name]
-		if def != "" {
-			return def
-		}
-		return "⟨" + name + "⟩"
+// parseTemplateToken distinguishes automatic environment expressions from
+// named fill fields while preserving the established {{name:default}} syntax.
+func parseTemplateToken(raw string) (templateToken, bool) {
+	match := templateTokenRe.FindStringSubmatch(raw)
+	if len(match) == 0 || match[0] != raw {
+		return templateToken{}, false
+	}
+	content := strings.TrimSpace(match[1])
+	if envMatch := envExpressionRe.FindStringSubmatch(content); len(envMatch) != 0 {
+		return templateToken{kind: environmentToken, name: envMatch[1]}, true
+	}
+
+	name, defaultValue, hasDefault := strings.Cut(content, ":")
+	name = strings.TrimSpace(name)
+	if !placeholderNameRe.MatchString(name) {
+		return templateToken{}, false
+	}
+	if hasDefault {
+		defaultValue = strings.TrimSpace(defaultValue)
+	}
+	return templateToken{kind: placeholderToken, name: name, defaultRaw: defaultValue}, true
+}
+
+// expandEnvironmentCalls evaluates every .env("NAME") expression within a
+// default, which supports both pure and composed defaults without shelling out.
+func expandEnvironmentCalls(value string) string {
+	return envCallRe.ReplaceAllStringFunc(value, func(expression string) string {
+		match := envCallRe.FindStringSubmatch(expression)
+		return os.Getenv(match[1])
 	})
 }
 

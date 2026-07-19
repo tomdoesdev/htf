@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,7 +19,11 @@ func testApp(t *testing.T, seed ...pattern.Pattern) App {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
 
 	for _, p := range seed {
 		if _, err := s.Add(p); err != nil {
@@ -335,6 +340,118 @@ func TestFillFlow(t *testing.T) {
 	}
 }
 
+func TestEnvironmentTemplateWithoutFieldsSelectsRenderedCommand(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	app := testApp(t, pattern.Pattern{Command: `echo {{.env("HTF_TEST_USER")}}`})
+
+	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app = model.(App)
+	model, cmd = app.Update(runCmd(cmd))
+	app = model.(App)
+
+	if app.screen != ScreenView {
+		t.Errorf("environment-only template should not open the fill screen")
+	}
+	if app.Selected != "echo alice" {
+		t.Errorf("Selected = %q, want rendered environment value", app.Selected)
+	}
+	if _, isQuit := runCmd(cmd).(tea.QuitMsg); !isQuit {
+		t.Errorf("expected quit after selecting rendered command")
+	}
+}
+
+func TestFillFlowExpandsEnvironmentAlongsideFields(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	app := testApp(t, pattern.Pattern{Command: `ssh {{.env("HTF_TEST_USER")}}@{{server}}`})
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(app.fill.inputs) != 1 || app.fill.phs[0].Name != "server" {
+		t.Fatalf("fill fields = %+v, want only server", app.fill.phs)
+	}
+	app = keys(t, app, "example.com")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	if app.Selected != "ssh alice@example.com" {
+		t.Errorf("Selected = %q, want rendered mixed template", app.Selected)
+	}
+}
+
+func TestFillFlowShowsEnvironmentValueAsFieldDefault(t *testing.T) {
+	t.Setenv("HTF_TEST_USER", "alice")
+	app := testApp(t, pattern.Pattern{
+		Command: `ssh {{username:.env("HTF_TEST_USER")}}@{{server:localhost}}`,
+	})
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(app.fill.inputs) != 2 {
+		t.Fatalf("expected username and server fields, got %d", len(app.fill.inputs))
+	}
+	if got := app.fill.inputs[0].Placeholder; got != "alice" {
+		t.Errorf("username default = %q, want environment value", got)
+	}
+	if got := app.fill.inputs[1].Placeholder; got != "localhost" {
+		t.Errorf("server default = %q, want localhost", got)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if app.Selected != "ssh alice@localhost" {
+		t.Errorf("Selected = %q, want defaults rendered", app.Selected)
+	}
+}
+
+func TestFillCopyCopiesRenderedCommandAndQuitsWithoutSelecting(t *testing.T) {
+	t.Setenv("HTF_TEST_CONTEXT", "staging")
+	app := testApp(t, pattern.Pattern{
+		Command:     `kubectl --context {{context:.env("HTF_TEST_CONTEXT")}} logs -n {{namespace:default}} {{pod}}`,
+		Description: "pod logs",
+	})
+	var copied string
+	app.writeClipboard = func(command string) error {
+		copied = command
+		return nil
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if view := app.View(); !strings.Contains(view, "ctrl+y") || !strings.Contains(view, "copy and exit") {
+		t.Errorf("fill help missing copy-and-exit binding")
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = keys(t, app, "api-abc123")
+
+	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlY})
+	app = model.(App)
+	model, cmd = app.Update(runCmd(cmd)) // copyCommandMsg
+	app = model.(App)
+	model, cmd = app.Update(runCmd(cmd)) // successful copyResultMsg
+	app = model.(App)
+
+	want := "kubectl --context staging logs -n default api-abc123"
+	if copied != want {
+		t.Errorf("copied = %q, want %q", copied, want)
+	}
+	if app.Selected != "" {
+		t.Errorf("copy should not select the command for stdout: %q", app.Selected)
+	}
+	if _, isQuit := runCmd(cmd).(tea.QuitMsg); !isQuit {
+		t.Errorf("expected quit after successful copy")
+	}
+}
+
+func TestFillCopyFailureStaysOpen(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "echo {{message}}"})
+	app.writeClipboard = func(string) error { return fmt.Errorf("clipboard unavailable") }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+
+	if app.screen != ScreenFill {
+		t.Errorf("failed copy should keep fill screen open")
+	}
+	if app.err == nil || !strings.Contains(app.err.Error(), "clipboard unavailable") {
+		t.Errorf("failed copy should show the error, got %v", app.err)
+	}
+}
+
 func TestFillEscReturnsToView(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "echo {{msg}}"})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
@@ -404,8 +521,8 @@ func TestControlCharactersStayOnOneRenderedLine(t *testing.T) {
 
 func TestCopySetsStatus(t *testing.T) {
 	app := testApp(t, seedPatterns()...)
+	app.writeClipboard = func(string) error { return nil }
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
-	// Headless CI has no clipboard; either outcome must set feedback.
 	if app.view.status == "" {
 		t.Errorf("copy should set a status message")
 	}

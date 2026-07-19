@@ -34,6 +34,20 @@ htf add "kubectl logs -n {{namespace:default}} {{pod}} --tail {{lines:100}}"
 `{{name}}` is a blank, `{{name:default}}` pre-fills it, and repeated
 names are filled once and substituted everywhere.
 
+Use `.env("NAME")` to read an environment variable when the command is
+selected or copied. It can be a standalone expression or provide all or part
+of a field's default:
+
+```sh
+htf add 'ssh {{username:.env("USER")}}@{{server:localhost}}'
+htf add 'cd {{project:/Users/.env("USER")/src}}'
+```
+
+The first command still shows editable `username` and `server` fields, with
+their defaults resolved to the current environment value and `localhost`.
+Use `{{.env("NAME")}}` when no editable field is needed. Undefined environment
+variables expand to an empty string.
+
 ### Other subcommands
 
 ```sh
@@ -72,6 +86,10 @@ bubble to the top, shell-history style.
 In the add/edit form: `tab`/`shift+tab` move between fields, `enter`
 advances (saves on the last field), `ctrl+s` saves from anywhere, `esc`
 cancels.
+
+When filling a command template, `ctrl+s` uses the rendered command and
+prints it to stdout on exit. `ctrl+y` copies the rendered command to the
+clipboard and exits without printing it.
 
 ### Shell integration
 

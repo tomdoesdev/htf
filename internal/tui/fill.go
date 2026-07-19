@@ -82,14 +82,21 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 		return m, cmd
 	}
 
+	filledCommand := func() string {
+		// Keep both completion actions on the same rendering path so copy
+		// can never diverge from the command shown in the live preview.
+		return pattern.Fill(m.p.Command, m.values())
+	}
 	use := func() (fillModel, tea.Cmd) {
-		filled := pattern.Fill(m.p.Command, m.values())
-		return m, emit(selectPatternMsg{id: m.p.ID, command: filled})
+		return m, emit(selectPatternMsg{id: m.p.ID, command: filledCommand()})
 	}
 
 	switch {
 	case key.Matches(keyMsg, fillKeys.Use):
 		return use()
+
+	case key.Matches(keyMsg, fillKeys.Copy):
+		return m, emit(copyCommandMsg{command: filledCommand(), quit: true})
 
 	case key.Matches(keyMsg, fillKeys.Cancel):
 		return m, emit(closeFormMsg{})

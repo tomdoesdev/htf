@@ -134,6 +134,7 @@ type fillKeyMap struct {
 	Next   key.Binding
 	Prev   key.Binding
 	Use    key.Binding
+	Copy   key.Binding
 	Cancel key.Binding
 }
 
@@ -150,6 +151,10 @@ var fillKeys = fillKeyMap{
 		key.WithKeys("ctrl+s"),
 		key.WithHelp("ctrl+s", "use command"),
 	),
+	Copy: key.NewBinding(
+		key.WithKeys("ctrl+y"),
+		key.WithHelp("ctrl+y", "copy and exit"),
+	),
 	Cancel: key.NewBinding(
 		key.WithKeys("esc"),
 		key.WithHelp("esc", "back"),
@@ -157,9 +162,9 @@ var fillKeys = fillKeyMap{
 }
 
 func (k fillKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Next, k.Use, k.Cancel}
+	return []key.Binding{k.Next, k.Use, k.Copy, k.Cancel}
 }
 
 func (k fillKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Next, k.Prev}, {k.Use, k.Cancel}}
+	return [][]key.Binding{{k.Next, k.Prev}, {k.Use, k.Copy, k.Cancel}}
 }

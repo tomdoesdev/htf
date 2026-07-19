@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/help"
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -53,6 +54,14 @@ type (
 		id      int64
 		command string
 	}
+	copyCommandMsg struct {
+		command string
+		quit    bool
+	}
+	copyResultMsg struct {
+		err  error
+		quit bool
+	}
 	openFormMsg      struct{ edit *pattern.Pattern }
 	openFillMsg      struct{ pattern pattern.Pattern }
 	closeFormMsg     struct{}
@@ -80,6 +89,10 @@ type App struct {
 	height int
 	err    error
 
+	// writeClipboard is injected at the application boundary so clipboard
+	// outcomes can be tested without depending on a desktop session.
+	writeClipboard func(string) error
+
 	// Selected holds the command chosen in the view screen; main()
 	// prints it to stdout after the program exits.
 	Selected string
@@ -88,11 +101,12 @@ type App struct {
 // New builds the root model around a store.
 func New(s store.Store) App {
 	return App{
-		store: s,
-		view:  newViewModel(),
-		form:  newFormModel(),
-		fill:  newFillModel(),
-		help:  help.New(),
+		store:          s,
+		view:           newViewModel(),
+		form:           newFormModel(),
+		fill:           newFillModel(),
+		help:           help.New(),
+		writeClipboard: clipboard.WriteAll,
 	}
 }
 
@@ -145,6 +159,24 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return tea.Quit()
 		}
 
+	case copyCommandMsg:
+		return a, a.copyCommand(msg.command, msg.quit)
+
+	case copyResultMsg:
+		if msg.err != nil {
+			if a.screen == ScreenView {
+				a.view.status = "copy failed: " + msg.err.Error()
+			} else {
+				a.err = fmt.Errorf("copy failed: %w", msg.err)
+			}
+			return a, nil
+		}
+		if msg.quit {
+			return a, tea.Quit
+		}
+		a.view.status = "copied to clipboard ✓"
+		return a, nil
+
 	case openFormMsg:
 		if msg.edit != nil {
 			a.screen = ScreenEdit
@@ -185,6 +217,14 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.fill, cmd = a.fill.update(msg)
 	}
 	return a, cmd
+}
+
+// copyCommand performs clipboard I/O outside Update and reports whether the
+// initiating screen should exit once the copy has completed successfully.
+func (a App) copyCommand(command string, quit bool) tea.Cmd {
+	return func() tea.Msg {
+		return copyResultMsg{err: a.writeClipboard(command), quit: quit}
+	}
 }
 
 func (a App) save(p pattern.Pattern) tea.Cmd {

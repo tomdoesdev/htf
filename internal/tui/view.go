@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -144,15 +143,11 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 		if p.HasPlaceholders() {
 			return m, emit(openFillMsg{pattern: p})
 		}
-		return m, emit(selectPatternMsg{id: p.ID, command: p.Command})
+		return m, emit(selectPatternMsg{id: p.ID, command: pattern.Fill(p.Command, nil)})
 
 	case key.Matches(keyMsg, viewKeys.Copy):
 		if p, ok := m.current(); ok {
-			if err := clipboard.WriteAll(p.Command); err != nil {
-				m.status = "copy failed: " + err.Error()
-			} else {
-				m.status = "copied to clipboard ✓"
-			}
+			return m, emit(copyCommandMsg{command: pattern.Fill(p.Command, nil)})
 		}
 		return m, nil
 
