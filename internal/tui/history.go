@@ -205,8 +205,10 @@ func renderHistoryMeta(entry commandhistory.Entry) string {
 	if entry.Action == commandhistory.ActionClipboard {
 		action = "clipboard"
 	}
-	source := "single pattern"
-	if entry.Kind == commandhistory.KindPipeline {
+	source := "saved pattern"
+	if entry.Kind == commandhistory.KindAdHoc {
+		source = "typed command"
+	} else if entry.Kind == commandhistory.KindPipeline {
 		source = fmt.Sprintf("%d-stage pipeline", len(entry.Stages))
 	}
 	return styleDim.Render(entry.CreatedAt.Local().Format("2006-01-02 15:04:05") + " · " + action + " · " + source)

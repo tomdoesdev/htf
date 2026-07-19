@@ -162,6 +162,20 @@ func TestHistoryRoundtripOrderingAndDelete(t *testing.T) {
 	}
 }
 
+func TestAdHocHistoryRoundtripHasNoStages(t *testing.T) {
+	s := testStore(t)
+	if err := s.AppendHistory(history.AdHoc("echo typed").WithAction(history.ActionStdout)); err != nil {
+		t.Fatalf("append ad-hoc history: %v", err)
+	}
+	entries, err := s.ListHistory()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("list ad-hoc history = %+v, %v", entries, err)
+	}
+	if entries[0].Kind != history.KindAdHoc || len(entries[0].Stages) != 0 || entries[0].Command != "echo typed" {
+		t.Fatalf("ad-hoc history = %+v", entries[0])
+	}
+}
+
 func TestHistoryRetentionKeepsLatestEvents(t *testing.T) {
 	s := testStore(t)
 	source := pattern.Pattern{Command: "echo value"}

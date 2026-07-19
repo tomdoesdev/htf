@@ -1,7 +1,7 @@
 # htf — how the f\*ck do i…
 
 A personal CLI pattern toolkit. Save commands you never remember, tag and
-describe them, then search them in a TUI when you inevitably forget.
+describe them, then complete them in a TUI when you inevitably forget.
 
 ## Install
 
@@ -61,53 +61,40 @@ htf import patterns.json             # merge (skips exact duplicates)
 htf
 ```
 
-Opens in **view** mode: type to search across command, description, and
-tags; matched characters in the command are highlighted. Exact commands,
+Opens with an editable command bar. Type a command directly, or describe what
+you need and use `tab`/`shift+tab` to cycle saved patterns. Press `enter` to add
+the highlighted pattern to the editable command buffer. Exact commands,
 phrases, and word-prefix matches rank first, with fuzzy matching for useful
 abbreviations such as `gitlog`. The CLI and TUI use the same ranker.
 
-Ordering when the query is empty is recency-of-use: patterns you select
-bubble to the top, shell-history style.
+When the command bar is empty, the completion list shows recently used saved
+patterns first.
+
+Type `|` in the command buffer to start another pipeline stage. Suggestions
+reset and filter only against the text after the latest delimiter; `enter` adds
+the highlighted pattern to that stage.
 
 | Key            | Action                                        |
 | -------------- | --------------------------------------------- |
-| type           | search                                        |
-| ↑/↓, ctrl+p/n  | move cursor                                   |
-| enter          | select — prints the command to stdout on exit; opens the fill screen for templates |
-| ctrl+y         | copy selected command to clipboard            |
-| ctrl+b         | open the pipeline builder                      |
+| type           | enter a command or filter saved completions    |
+| ↑/↓, ctrl+p/n  | choose a completion                            |
+| tab/shift+tab  | cycle completions forward/backward              |
+| enter          | add the highlighted pattern to the command buffer |
+| ctrl+s         | print the command buffer to stdout and exit     |
+| ctrl+y         | copy the command to clipboard and exit         |
 | ctrl+h         | open command history                           |
 | ctrl+a         | add screen                                    |
 | ctrl+e         | edit selected pattern                         |
 | ctrl+x         | delete selected (asks y/n)                    |
-| esc            | clear query, or quit if empty                 |
+| esc            | undo completion, clear input, or quit          |
 | ctrl+c         | quit                                          |
 
 In the add/edit form: `tab`/`shift+tab` move between fields, `enter`
 advances (saves on the last field), `ctrl+s` saves from anywhere, `esc`
 cancels.
 
-When filling a command template, `ctrl+s` uses the rendered command and
-prints it to stdout on exit. `ctrl+y` copies the rendered command to the
-clipboard and exits without printing it.
-
-### Pipeline builder
-
-Press `ctrl+b` from the main screen to build an ordered command pipeline from
-saved patterns. The upper pane shows the stages and combined command while the
-lower pane remains a searchable pattern library. Pipelines live only for the
-current TUI session.
-
-In the library pane, search normally and press `enter` to add the selected
-pattern. Templates open the familiar fill screen before being appended; the
-same pattern can be added multiple times with independent values. Press `tab`
-to focus the pipeline pane, then use `up`/`down` to select a stage, `enter` to
-edit its fields, `left`/`right` to reorder it, or `ctrl+x` to remove it.
-
-From either pane, `ctrl+s` prints the combined pipeline to stdout and exits,
-while `ctrl+y` copies it and exits without printing. `esc` clears a builder
-search first, then returns to the main screen without discarding the in-progress
-pipeline.
+When filling a command template, `ctrl+s` adds the rendered command to the
+command buffer for review. `ctrl+y` copies the rendered command and exits directly.
 
 ### Command history
 
@@ -117,12 +104,11 @@ searches the rendered command together with its source templates,
 descriptions, tags, and filled values. Existing aggregate usage counts cannot
 reconstruct old commands, so history starts empty when upgrading.
 
-Press `enter` to reuse an entry. A templated pattern opens the fill screen with
-its historical values as defaults, while a pipeline opens a temporary builder
-containing its historical stages. Leaving that temporary builder restores any
-pipeline draft that was already in progress. Plain patterns without editable
-fields are emitted exactly as recorded. `ctrl+y` copies an entry exactly and
-records the copy as a new event; `ctrl+x` removes an entry after confirmation.
+Press `enter` to load an entry's exact recorded command into the editable
+command bar. `esc` returns to the history list without losing the command that
+was already being built. `ctrl+y` copies an entry exactly and records the copy
+as a new event; `ctrl+x` removes an entry after confirmation. Historical
+pipelines remain reusable as exact commands.
 
 History snapshots remain usable after source patterns are edited or deleted.
 Because filled commands and values can contain sensitive text, remove an entry

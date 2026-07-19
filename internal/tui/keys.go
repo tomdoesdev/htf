@@ -10,17 +10,19 @@ import "github.com/charmbracelet/bubbles/key"
 // --- view screen -----------------------------------------------------
 
 type viewKeyMap struct {
-	Up      key.Binding
-	Down    key.Binding
-	Select  key.Binding
-	Copy    key.Binding
-	Add     key.Binding
-	Edit    key.Binding
-	Delete  key.Binding
-	Build   key.Binding
-	History key.Binding
-	Clear   key.Binding
-	Quit    key.Binding
+	Up        key.Binding
+	Down      key.Binding
+	CycleNext key.Binding
+	CyclePrev key.Binding
+	Buffer    key.Binding
+	Echo      key.Binding
+	Copy      key.Binding
+	Add       key.Binding
+	Edit      key.Binding
+	Delete    key.Binding
+	History   key.Binding
+	Clear     key.Binding
+	Quit      key.Binding
 }
 
 var viewKeys = viewKeyMap{
@@ -32,13 +34,25 @@ var viewKeys = viewKeyMap{
 		key.WithKeys("down", "ctrl+n"),
 		key.WithHelp("↓", "down"),
 	),
-	Select: key.NewBinding(
+	CycleNext: key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "next completion"),
+	),
+	CyclePrev: key.NewBinding(
+		key.WithKeys("shift+tab"),
+		key.WithHelp("shift+tab", "previous completion"),
+	),
+	Buffer: key.NewBinding(
 		key.WithKeys("enter"),
-		key.WithHelp("enter", "select"),
+		key.WithHelp("enter", "add to buffer"),
+	),
+	Echo: key.NewBinding(
+		key.WithKeys("ctrl+s"),
+		key.WithHelp("ctrl+s", "echo and exit"),
 	),
 	Copy: key.NewBinding(
 		key.WithKeys("ctrl+y"),
-		key.WithHelp("ctrl+y", "copy"),
+		key.WithHelp("ctrl+y", "copy and exit"),
 	),
 	Add: key.NewBinding(
 		key.WithKeys("ctrl+a"),
@@ -51,10 +65,6 @@ var viewKeys = viewKeyMap{
 	Delete: key.NewBinding(
 		key.WithKeys("ctrl+x"),
 		key.WithHelp("ctrl+x", "delete"),
-	),
-	Build: key.NewBinding(
-		key.WithKeys("ctrl+b"),
-		key.WithHelp("ctrl+b", "build pipeline"),
 	),
 	History: key.NewBinding(
 		key.WithKeys("ctrl+h"),
@@ -71,15 +81,32 @@ var viewKeys = viewKeyMap{
 }
 
 func (k viewKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Select, k.Copy, k.Build, k.History, k.Add, k.Edit, k.Delete}
+	return []key.Binding{k.Add, k.CycleNext, k.Buffer, k.Echo, k.Copy}
 }
 
 func (k viewKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.Select, k.Copy},
-		{k.Build, k.History, k.Add, k.Edit, k.Delete},
+		{k.Up, k.Down, k.CycleNext, k.CyclePrev, k.Buffer},
+		{k.Echo, k.Copy},
+		{k.History, k.Add, k.Edit, k.Delete},
 		{k.Clear, k.Quit},
 	}
+}
+
+// acceptedViewKeyMap omits completion-management actions once the input has
+// become an ordinary editable command.
+type acceptedViewKeyMap struct{ Back key.Binding }
+
+var acceptedViewKeys = acceptedViewKeyMap{
+	Back: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "undo/back")),
+}
+
+func (acceptedViewKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{viewKeys.Echo, viewKeys.Copy, viewKeys.History, viewKeys.Add, acceptedViewKeys.Back}
+}
+
+func (acceptedViewKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{viewKeys.Echo, viewKeys.Copy}, {viewKeys.History, viewKeys.Add}, {acceptedViewKeys.Back, viewKeys.Quit}}
 }
 
 // --- command history -------------------------------------------------
@@ -108,68 +135,6 @@ func (k historyKeyMap) ShortHelp() []key.Binding {
 
 func (k historyKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{{k.Up, k.Down, k.Reuse}, {k.Copy, k.Delete, k.Back}}
-}
-
-// --- pipeline builder ------------------------------------------------
-
-type builderCommonKeyMap struct {
-	Switch key.Binding
-	Use    key.Binding
-	Copy   key.Binding
-	Back   key.Binding
-}
-
-var builderCommonKeys = builderCommonKeyMap{
-	Switch: key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch pane")),
-	Use:    key.NewBinding(key.WithKeys("ctrl+s"), key.WithHelp("ctrl+s", "use pipeline")),
-	Copy:   key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy and exit")),
-	Back:   key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear/back")),
-}
-
-type builderLibraryKeyMap struct {
-	Up   key.Binding
-	Down key.Binding
-	Add  key.Binding
-}
-
-var builderLibraryKeys = builderLibraryKeyMap{
-	Up:   key.NewBinding(key.WithKeys("up", "ctrl+p"), key.WithHelp("↑", "up")),
-	Down: key.NewBinding(key.WithKeys("down", "ctrl+n"), key.WithHelp("↓", "down")),
-	Add:  key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "add stage")),
-}
-
-func (k builderLibraryKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Add, builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy, builderCommonKeys.Back}
-}
-
-func (k builderLibraryKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Up, k.Down, k.Add}, {builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy}, {builderCommonKeys.Back}}
-}
-
-type builderPipelineKeyMap struct {
-	Up      key.Binding
-	Down    key.Binding
-	Earlier key.Binding
-	Later   key.Binding
-	Edit    key.Binding
-	Remove  key.Binding
-}
-
-var builderPipelineKeys = builderPipelineKeyMap{
-	Up:      key.NewBinding(key.WithKeys("up", "ctrl+p"), key.WithHelp("↑", "select earlier")),
-	Down:    key.NewBinding(key.WithKeys("down", "ctrl+n"), key.WithHelp("↓", "select later")),
-	Earlier: key.NewBinding(key.WithKeys("left"), key.WithHelp("←", "move earlier")),
-	Later:   key.NewBinding(key.WithKeys("right"), key.WithHelp("→", "move later")),
-	Edit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit fields")),
-	Remove:  key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "remove stage")),
-}
-
-func (k builderPipelineKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Edit, k.Remove, k.Earlier, k.Later, builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy}
-}
-
-func (k builderPipelineKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Up, k.Down, k.Earlier, k.Later}, {k.Edit, k.Remove, builderCommonKeys.Switch}, {builderCommonKeys.Use, builderCommonKeys.Copy, builderCommonKeys.Back}}
 }
 
 // --- delete confirmation ---------------------------------------------
@@ -249,7 +214,7 @@ var fillKeys = fillKeyMap{
 	),
 	Use: key.NewBinding(
 		key.WithKeys("ctrl+s"),
-		key.WithHelp("ctrl+s", "use command"),
+		key.WithHelp("ctrl+s", "add to buffer"),
 	),
 	Copy: key.NewBinding(
 		key.WithKeys("ctrl+y"),
@@ -259,16 +224,6 @@ var fillKeys = fillKeyMap{
 		key.WithKeys("esc"),
 		key.WithHelp("esc", "back"),
 	),
-}
-
-var stageFillKeys = fillKeyMap{
-	Next: fillKeys.Next,
-	Prev: fillKeys.Prev,
-	Use: key.NewBinding(
-		key.WithKeys("ctrl+s"),
-		key.WithHelp("ctrl+s", "save stage"),
-	),
-	Cancel: fillKeys.Cancel,
 }
 
 func (k fillKeyMap) ShortHelp() []key.Binding {

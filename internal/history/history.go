@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"htf/internal/pattern"
-	commandpipeline "htf/internal/pipeline"
 )
 
 const RetentionLimit = 1000
@@ -27,11 +26,12 @@ const (
 	ActionClipboard Action = "clipboard"
 )
 
-// Kind preserves whether a command came from one pattern or the pipeline
-// builder, including the meaningful one-stage pipeline case.
+// Kind preserves whether a command was typed directly or came from saved
+// pattern metadata. Pipeline remains supported for existing history rows.
 type Kind string
 
 const (
+	KindAdHoc    Kind = "ad_hoc"
 	KindSingle   Kind = "single"
 	KindPipeline Kind = "pipeline"
 )
@@ -43,7 +43,7 @@ type Stage struct {
 }
 
 // Entry is one chronological command completion. ID and CreatedAt are assigned
-// by persistence; callers construct drafts with Single or Pipeline.
+// by persistence; callers construct new drafts with Single or AdHoc.
 type Entry struct {
 	ID        int64     `json:"-"`
 	CreatedAt time.Time `json:"-"`
@@ -65,16 +65,9 @@ func Single(source pattern.Pattern, values map[string]string, command string) En
 	}
 }
 
-// Pipeline creates a history draft from the ordered stages rendered by the
-// builder. Defaulted values are resolved now rather than at later reuse time.
-func Pipeline(stages []commandpipeline.Stage, command string) Entry {
-	out := Entry{Kind: KindPipeline, Command: command, Stages: make([]Stage, len(stages))}
-	for i, stage := range stages {
-		source := stage.Pattern()
-		out.Stages[i] = Stage{Pattern: source, Values: source.ResolveValues(stage.Values())}
-	}
-	return out
-}
+// AdHoc creates a history draft for a command typed without accepting a saved
+// pattern. It deliberately has no stages because there is no source metadata.
+func AdHoc(command string) Entry { return Entry{Kind: KindAdHoc, Command: command} }
 
 // WithAction returns a fresh event draft for a particular completion path.
 // It also clears persisted identity so replaying an entry always appends.
@@ -104,13 +97,15 @@ func (e Entry) Validate() error {
 	if e.Action != ActionStdout && e.Action != ActionClipboard {
 		return fmt.Errorf("%w: unknown action %q", ErrInvalidEntry, e.Action)
 	}
-	if e.Kind != KindSingle && e.Kind != KindPipeline {
+	if e.Kind != KindAdHoc && e.Kind != KindSingle && e.Kind != KindPipeline {
 		return fmt.Errorf("%w: unknown kind %q", ErrInvalidEntry, e.Kind)
 	}
 	if strings.TrimSpace(e.Command) == "" || !validText(e.Command) {
 		return fmt.Errorf("%w: invalid rendered command", ErrInvalidEntry)
 	}
-	if len(e.Stages) == 0 || (e.Kind == KindSingle && len(e.Stages) != 1) {
+	if (e.Kind == KindAdHoc && len(e.Stages) != 0) ||
+		(e.Kind == KindSingle && len(e.Stages) != 1) ||
+		(e.Kind == KindPipeline && len(e.Stages) == 0) {
 		return fmt.Errorf("%w: kind %q has %d stages", ErrInvalidEntry, e.Kind, len(e.Stages))
 	}
 	for _, stage := range e.Stages {

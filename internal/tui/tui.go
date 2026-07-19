@@ -29,7 +29,6 @@ const (
 	ScreenAdd
 	ScreenEdit
 	ScreenFill
-	ScreenBuild
 	ScreenHistory
 )
 
@@ -41,12 +40,10 @@ func (s Screen) title() string {
 		return "htf · edit pattern"
 	case ScreenFill:
 		return "htf · fill in the blanks"
-	case ScreenBuild:
-		return "htf · build pipeline"
 	case ScreenHistory:
 		return "htf · command history"
 	default:
-		return "htf · how the f*ck do i…"
+		return "htf · build command"
 	}
 }
 
@@ -68,25 +65,17 @@ type (
 		err  error
 		quit bool
 	}
-	openFormMsg      struct{ edit *pattern.Pattern }
-	openFillMsg      struct{ pattern pattern.Pattern }
-	openBuilderMsg   struct{}
-	closeBuilderMsg  struct{ returnTo Screen }
-	openHistoryMsg   struct{}
-	closeHistoryMsg  struct{}
-	reuseHistoryMsg  struct{ entry history.Entry }
-	openStageFillMsg struct {
-		pattern    pattern.Pattern
-		values     map[string]string
-		index      int
-		historical bool
-	}
-	stageFilledMsg struct {
+	openFormMsg           struct{ edit *pattern.Pattern }
+	openFillMsg           struct{ pattern pattern.Pattern }
+	openHistoryMsg        struct{}
+	closeHistoryMsg       struct{}
+	cancelHistoryReuseMsg struct{}
+	reuseHistoryMsg       struct{ entry history.Entry }
+	patternFilledMsg      struct {
 		pattern pattern.Pattern
 		values  map[string]string
-		index   int
 	}
-	closeFillMsg            struct{ returnTo Screen }
+	closeFillMsg            struct{}
 	closeFormMsg            struct{}
 	saveRequestMsg          struct{ pattern pattern.Pattern }
 	deleteRequestMsg        struct{ id int64 }
@@ -107,9 +96,8 @@ type App struct {
 	view         viewModel
 	form         formModel
 	fill         fillModel
-	builder      builderModel
 	history      historyModel
-	builderDraft *builderModel
+	commandDraft *viewModel
 	help         help.Model
 
 	width  int
@@ -132,7 +120,6 @@ func New(s store.Store) App {
 		view:           newViewModel(),
 		form:           newFormModel(),
 		fill:           newFillModel(),
-		builder:        newBuilderModel(),
 		history:        newHistoryModel(),
 		help:           help.New(),
 		writeClipboard: clipboard.WriteAll,
@@ -185,7 +172,6 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case patternsMsg:
 		a.view.setPatterns(msg)
-		a.builder.setPatterns(msg)
 		return a, nil
 
 	case historyMsg:
@@ -227,19 +213,6 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.fill.load(msg.pattern)
 		return a, nil
 
-	case openBuilderMsg:
-		a.screen = ScreenBuild
-		return a, nil
-
-	case closeBuilderMsg:
-		if msg.returnTo == ScreenHistory && a.builderDraft != nil {
-			a.builder = *a.builderDraft
-			a.builder.setPatterns(a.view.all)
-			a.builderDraft = nil
-		}
-		a.screen = msg.returnTo
-		return a, nil
-
 	case openHistoryMsg:
 		a.screen = ScreenHistory
 		return a, a.loadHistory()
@@ -248,25 +221,24 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.screen = ScreenView
 		return a, nil
 
+	case cancelHistoryReuseMsg:
+		if a.commandDraft != nil {
+			a.view = *a.commandDraft
+			a.commandDraft = nil
+		}
+		a.screen = ScreenHistory
+		return a, nil
+
 	case reuseHistoryMsg:
 		return a.reuseHistory(msg.entry)
 
-	case openStageFillMsg:
-		a.screen = ScreenFill
-		if msg.historical {
-			a.fill.loadHistoricalStage(msg.pattern, msg.values, msg.index)
-		} else {
-			a.fill.loadStage(msg.pattern, msg.values, msg.index)
-		}
-		return a, nil
-
-	case stageFilledMsg:
-		a.builder.commitStage(msg.index, msg.pattern, msg.values)
-		a.screen = ScreenBuild
+	case patternFilledMsg:
+		a.view.acceptPattern(msg.pattern, msg.values)
+		a.screen = ScreenView
 		return a, nil
 
 	case closeFillMsg:
-		a.screen = msg.returnTo
+		a.screen = ScreenView
 		return a, nil
 
 	case closeFormMsg:
@@ -319,29 +291,14 @@ func (a App) handleCopyResult(msg copyResultMsg) (tea.Model, tea.Cmd) {
 	return a, a.loadHistory()
 }
 
-// reuseHistory restores a completed command without allowing temporary
-// historical pipeline edits to overwrite the user's in-progress draft.
+// reuseHistory loads the exact recorded command into the home editor while
+// preserving the user's current draft for an Esc return to history.
 func (a App) reuseHistory(source history.Entry) (tea.Model, tea.Cmd) {
-	entry := source.Clone()
-	if entry.Kind == history.KindPipeline {
-		draft := a.builder
-		draft.pipeline = a.builder.pipeline.Clone()
-		a.builderDraft = &draft
-		temporary := newBuilderModel()
-		temporary.setPatterns(a.view.all)
-		temporary.setSize(a.builder.width, a.builder.height)
-		temporary.loadHistory(entry)
-		a.builder = temporary
-		a.screen = ScreenBuild
-		return a, nil
-	}
-	stage := entry.Stages[0]
-	if stage.Pattern.HasPlaceholders() {
-		a.fill.loadHistory(stage.Pattern, stage.Values)
-		a.screen = ScreenFill
-		return a, nil
-	}
-	return a, emit(completeCommandMsg{entry: entry})
+	draft := a.view.clone()
+	a.commandDraft = &draft
+	a.view.acceptHistory(source)
+	a.screen = ScreenView
+	return a, nil
 }
 
 // updateActiveScreen routes unhandled input to the currently visible model.
@@ -354,8 +311,6 @@ func (a App) updateActiveScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.form, cmd = a.form.update(msg)
 	case ScreenFill:
 		a.fill, cmd = a.fill.update(msg)
-	case ScreenBuild:
-		a.builder, cmd = a.builder.update(msg)
 	case ScreenHistory:
 		a.history, cmd = a.history.update(msg)
 	}
@@ -422,8 +377,6 @@ func (a *App) layout() {
 	a.view.setSize(innerW, listHeight)
 	a.form.setSize(innerW)
 	a.fill.setSize(innerW)
-	// Builder receives the body height after title and help chrome.
-	a.builder.setSize(innerW, max(1, innerH-3))
 	a.history.setSize(innerW, listHeight)
 	a.help.Width = innerW
 }
@@ -437,6 +390,8 @@ func (a App) View() string {
 		body = a.view.view()
 		if a.view.confirmDelete {
 			helpView = a.help.View(confirmKeys)
+		} else if a.view.accepted != nil && !a.view.segmentOpen {
+			helpView = a.help.View(acceptedViewKeys)
 		} else {
 			helpView = a.help.View(viewKeys)
 		}
@@ -445,18 +400,7 @@ func (a App) View() string {
 		helpView = a.help.View(formKeys)
 	case ScreenFill:
 		body = a.fill.view()
-		if a.fill.context == fillPipelineStage {
-			helpView = a.help.View(stageFillKeys)
-		} else {
-			helpView = a.help.View(fillKeys)
-		}
-	case ScreenBuild:
-		body = a.builder.view()
-		if a.builder.focus == builderPipelineFocus {
-			helpView = a.help.View(builderPipelineKeys)
-		} else {
-			helpView = a.help.View(builderLibraryKeys)
-		}
+		helpView = a.help.View(fillKeys)
 	case ScreenHistory:
 		body = a.history.view()
 		if a.history.confirmDelete {

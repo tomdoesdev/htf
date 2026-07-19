@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"htf/internal/pattern"
-	commandpipeline "htf/internal/pipeline"
 )
 
 func TestSingleCapturesResolvedDefaultsAndClones(t *testing.T) {
@@ -32,23 +31,25 @@ func TestSingleCapturesResolvedDefaultsAndClones(t *testing.T) {
 	}
 }
 
-func TestPipelinePreservesKindAndIndependentStages(t *testing.T) {
-	var built commandpipeline.Pipeline
-	source := pattern.Pattern{ID: 3, Command: "grep {{term}}"}
-	built.Add(source, map[string]string{"term": "error"})
-	built.Add(source, map[string]string{"term": "timeout"})
-	entry := Pipeline(built.Stages(), built.Command()).WithAction(ActionClipboard)
+func TestAdHocAndLegacyPipelineValidation(t *testing.T) {
+	adHoc := AdHoc("echo typed").WithAction(ActionStdout)
+	if adHoc.Kind != KindAdHoc || len(adHoc.Stages) != 0 {
+		t.Fatalf("ad-hoc entry = %+v", adHoc)
+	}
+	if err := adHoc.Validate(); err != nil {
+		t.Fatalf("validate ad-hoc entry: %v", err)
+	}
 
-	if entry.Kind != KindPipeline || len(entry.Stages) != 2 {
-		t.Fatalf("pipeline entry = %+v", entry)
-	}
-	if entry.Stages[0].Values["term"] == entry.Stages[1].Values["term"] {
-		t.Fatal("duplicate stages lost independent values")
-	}
-	clone := entry.Clone()
-	clone.Stages[0].Values["term"] = "changed"
-	if entry.Stages[0].Values["term"] != "error" {
-		t.Fatal("Clone shares stage values")
+	legacy := Entry{
+		Kind:    KindPipeline,
+		Command: "grep error | sort",
+		Stages: []Stage{
+			{Pattern: pattern.Pattern{Command: "grep error"}},
+			{Pattern: pattern.Pattern{Command: "sort"}},
+		},
+	}.WithAction(ActionClipboard)
+	if err := legacy.Validate(); err != nil {
+		t.Fatalf("validate legacy pipeline: %v", err)
 	}
 }
 
