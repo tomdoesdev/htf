@@ -1,0 +1,407 @@
+package tui
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"htf/internal/pattern"
+	"htf/internal/store"
+)
+
+func testApp(t *testing.T, seed ...pattern.Pattern) App {
+	t.Helper()
+	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	for _, p := range seed {
+		if _, err := s.Add(p); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	app := New(s)
+	app = drain(t, app, app.Init()()) // load patterns
+	app = drain(t, app, tea.WindowSizeMsg{Width: 100, Height: 40})
+	return app
+}
+
+// drain feeds a message into the app and keeps executing any returned
+// commands until the message chain settles (ignoring tea.Quit).
+func drain(t *testing.T, app App, msg tea.Msg) App {
+	t.Helper()
+	queue := []tea.Msg{msg}
+	for len(queue) > 0 {
+		m := queue[0]
+		queue = queue[1:]
+		switch m := m.(type) {
+		case nil:
+			continue
+		case tea.QuitMsg:
+			return app
+		case tea.BatchMsg:
+			for _, c := range m {
+				if next := runCmd(c); next != nil {
+					queue = append(queue, next)
+				}
+			}
+			continue
+		default:
+			model, cmd := app.Update(m)
+			app = model.(App)
+			if next := runCmd(cmd); next != nil {
+				queue = append(queue, next)
+			}
+		}
+	}
+	return app
+}
+
+// runCmd executes a tea.Cmd with a short timeout. Some library commands
+// (cursor.BlinkCmd in particular) block forever on program-runtime plumbing
+// that doesn't exist under test; those are dropped rather than hanging the
+// suite. Our own commands are plain closures that return immediately.
+func runCmd(cmd tea.Cmd) tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- cmd() }()
+	select {
+	case m := <-ch:
+		return m
+	case <-time.After(20 * time.Millisecond):
+		return nil
+	}
+}
+
+func keys(t *testing.T, app App, input string) App {
+	t.Helper()
+	for _, r := range input {
+		app = drain(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return app
+}
+
+func seedPatterns() []pattern.Pattern {
+	return []pattern.Pattern{
+		{Command: "tar -xzvf archive.tar.gz", Description: "extract tarball", Tags: []string{"tar", "files"}},
+		{Command: "git log --oneline --graph", Description: "branch history", Tags: []string{"git"}},
+		{Command: "kubectl get pods -A", Description: "all pods", Tags: []string{"k8s", "kubernetes"}},
+	}
+}
+
+func TestFuzzySearchFiltersResults(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+
+	if got := len(app.view.results); got != 3 {
+		t.Fatalf("expected 3 results initially, got %d", got)
+	}
+
+	app = keys(t, app, "gitlog")
+	if got := len(app.view.results); got != 1 {
+		t.Fatalf("expected 1 result for 'gitlog', got %d", got)
+	}
+	if cmd := app.view.results[0].pattern.Command; !strings.Contains(cmd, "git log") {
+		t.Errorf("wrong match: %q", cmd)
+	}
+}
+
+func TestSearchMatchesTagsAndDescription(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+
+	// "kubernetes" only appears as a tag.
+	app = keys(t, app, "kubernetes")
+	if len(app.view.results) != 1 || !strings.Contains(app.view.results[0].pattern.Command, "kubectl") {
+		t.Fatalf("tag search failed: %+v", app.view.results)
+	}
+
+	// Clear query with esc, then search the description.
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	app = keys(t, app, "tarball")
+	if len(app.view.results) != 1 || !strings.Contains(app.view.results[0].pattern.Command, "tar -xzvf") {
+		t.Fatalf("description search failed: %+v", app.view.results)
+	}
+}
+
+func TestSelectPatternQuitsWithCommand(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+	app = keys(t, app, "kubectl")
+
+	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app = model.(App)
+	// Enter emits selectPatternMsg; feed it back through.
+	model, cmd = app.Update(cmd())
+	app = model.(App)
+
+	if app.Selected != "kubectl get pods -A" {
+		t.Errorf("Selected = %q", app.Selected)
+	}
+	if msg := cmd(); msg == nil {
+		t.Errorf("expected quit command after selection")
+	}
+}
+
+func TestAddFlow(t *testing.T) {
+	app := testApp(t)
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlA})
+	if app.screen != ScreenAdd {
+		t.Fatalf("expected add screen, got %v", app.screen)
+	}
+
+	app = keys(t, app, "docker ps -a")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = keys(t, app, "all containers")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = keys(t, app, "docker,containers")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	if app.screen != ScreenView {
+		t.Fatalf("expected return to view screen after save, got %v", app.screen)
+	}
+	if len(app.view.all) != 1 {
+		t.Fatalf("expected 1 pattern after add, got %d", len(app.view.all))
+	}
+	p := app.view.all[0]
+	if p.Command != "docker ps -a" || p.Description != "all containers" || len(p.Tags) != 2 {
+		t.Errorf("saved pattern wrong: %+v", p)
+	}
+}
+
+func TestAddRejectsEmptyCommand(t *testing.T) {
+	app := testApp(t)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlA})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	if app.screen != ScreenAdd {
+		t.Errorf("empty save should stay on add screen")
+	}
+	if app.form.errMsg == "" {
+		t.Errorf("expected validation error")
+	}
+}
+
+func TestEditFlow(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "ls -la", Description: "list", Tags: []string{"ls"}})
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlE})
+	if app.screen != ScreenEdit {
+		t.Fatalf("expected edit screen, got %v", app.screen)
+	}
+	if got := app.form.inputs[fieldCommand].Value(); got != "ls -la" {
+		t.Fatalf("form not prefilled: %q", got)
+	}
+
+	app = keys(t, app, "h") // append to command → "ls -lah"
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	if app.screen != ScreenView {
+		t.Fatalf("expected view screen after save")
+	}
+	if got := app.view.all[0].Command; got != "ls -lah" {
+		t.Errorf("edit not persisted: %q", got)
+	}
+	if len(app.view.all) != 1 {
+		t.Errorf("edit should not create a new row")
+	}
+}
+
+func TestDeleteRequiresConfirmation(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	if !app.view.confirmDelete {
+		t.Fatalf("expected confirm state")
+	}
+
+	// 'n' cancels.
+	app = keys(t, app, "n")
+	if app.view.confirmDelete || len(app.view.all) != 3 {
+		t.Fatalf("cancel should keep all patterns")
+	}
+
+	// 'y' deletes the selected (newest-first → kubectl).
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	app = keys(t, app, "y")
+	if len(app.view.all) != 2 {
+		t.Fatalf("expected 2 patterns after delete, got %d", len(app.view.all))
+	}
+	for _, p := range app.view.all {
+		if strings.Contains(p.Command, "kubectl") {
+			t.Errorf("deleted pattern still present")
+		}
+	}
+}
+
+func TestEscClearsThenQuits(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+	app = keys(t, app, "git")
+
+	// First esc clears the query.
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.view.search.Value() != "" {
+		t.Fatalf("esc should clear query")
+	}
+	if len(app.view.results) != 3 {
+		t.Fatalf("expected full list after clear")
+	}
+
+	// Second esc quits directly.
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil {
+		t.Fatalf("expected quit")
+	}
+	if _, isQuit := cmd().(tea.QuitMsg); !isQuit {
+		t.Errorf("expected QuitMsg")
+	}
+}
+
+func TestHelpIsContextAware(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+
+	if v := app.View(); !strings.Contains(v, "ctrl+a") || !strings.Contains(v, "add") {
+		t.Errorf("view help missing add binding")
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	if v := app.View(); !strings.Contains(v, "confirm delete") {
+		t.Errorf("confirm help not shown")
+	}
+	app = keys(t, app, "n")
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlA})
+	if v := app.View(); !strings.Contains(v, "ctrl+s") || !strings.Contains(v, "save") {
+		t.Errorf("form help missing save binding")
+	}
+}
+
+func TestFillFlow(t *testing.T) {
+	app := testApp(t, pattern.Pattern{
+		Command:     "kubectl logs -n {{namespace:default}} {{pod}}",
+		Description: "pod logs",
+	})
+
+	// Enter on a templated pattern opens the fill screen, not quit.
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenFill {
+		t.Fatalf("expected fill screen, got %v", app.screen)
+	}
+	if app.Selected != "" {
+		t.Fatalf("should not have selected yet")
+	}
+	if got := app.fill.inputs[0].Placeholder; got != "default" {
+		t.Fatalf("default not shown as placeholder: %q", got)
+	}
+	if got := app.fill.inputs[0].Value(); got != "" {
+		t.Fatalf("input should start blank (default is fallback): %q", got)
+	}
+
+	// namespace: keep default, move on; pod: type a value.
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = keys(t, app, "api-abc123")
+
+	// ctrl+s uses the filled command → selection + quit.
+	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	app = model.(App)
+	model, cmd = app.Update(runCmd(cmd)) // selectPatternMsg
+	app = model.(App)
+
+	want := "kubectl logs -n default api-abc123"
+	if app.Selected != want {
+		t.Errorf("Selected = %q, want %q", app.Selected, want)
+	}
+	if _, isQuit := runCmd(cmd).(tea.QuitMsg); !isQuit {
+		t.Errorf("expected quit after fill")
+	}
+}
+
+func TestFillEscReturnsToView(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "echo {{msg}}"})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenFill {
+		t.Fatalf("expected fill screen")
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenView {
+		t.Errorf("esc should return to view")
+	}
+	if app.Selected != "" {
+		t.Errorf("cancel should not select")
+	}
+}
+
+func TestSelectionBumpsUsageOrdering(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+
+	// Select the oldest pattern ("tar", currently last).
+	app = keys(t, app, "tar -xzvf")
+	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app = model.(App)
+	model, cmd = app.Update(runCmd(cmd)) // selectPatternMsg
+	app = model.(App)
+	if _, isQuit := runCmd(cmd).(tea.QuitMsg); !isQuit {
+		t.Fatalf("expected touch+quit command after selection")
+	}
+
+	ps, err := app.store.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if !strings.Contains(ps[0].Command, "tar -xzvf") {
+		t.Errorf("used pattern should sort first, got %q", ps[0].Command)
+	}
+}
+
+func TestModeToggleFTS(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+	if !app.store.SupportsFTS() {
+		// Without FTS the toggle should refuse with feedback.
+		app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
+		if app.view.mode != modeFuzzy {
+			t.Errorf("mode should stay fuzzy without fts")
+		}
+		if app.view.status == "" {
+			t.Errorf("expected status message about fts availability")
+		}
+		return
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
+	if app.view.mode != modeFTS {
+		t.Fatalf("expected fts mode after toggle")
+	}
+
+	// Word search that fuzzy would drown in noise: "history" only
+	// appears in git's description.
+	app = keys(t, app, "history")
+	if len(app.view.results) != 1 || !strings.Contains(app.view.results[0].pattern.Command, "git log") {
+		t.Fatalf("fts search failed: %+v", app.view.results)
+	}
+
+	// Mode indicator surfaces in the rendered view.
+	if v := app.View(); !strings.Contains(v, "fts") {
+		t.Errorf("mode indicator missing from view")
+	}
+
+	// Toggle back.
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlF})
+	if app.view.mode != modeFuzzy {
+		t.Errorf("expected fuzzy mode after second toggle")
+	}
+}
+
+func TestCopySetsStatus(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	// Headless CI has no clipboard; either outcome must set feedback.
+	if app.view.status == "" {
+		t.Errorf("copy should set a status message")
+	}
+}

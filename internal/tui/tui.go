@@ -1,0 +1,274 @@
+// Package tui implements the htf terminal UI on top of Bubble Tea.
+//
+// Architecture: App is the root model. It owns the store, routes
+// messages, and switches between screens. Each screen is a self-
+// contained sub-model (viewModel, formModel) that communicates intent
+// back to the root via typed messages (selectPatternMsg, saveRequestMsg,
+// …) rather than touching the store directly. Adding a screen means:
+// a new sub-model + keymap, a Screen constant, and a routing case here.
+package tui
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/charmbracelet/bubbles/help"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"htf/internal/pattern"
+	"htf/internal/store"
+)
+
+// Screen identifies which sub-model is active.
+type Screen int
+
+const (
+	ScreenView Screen = iota
+	ScreenAdd
+	ScreenEdit
+	ScreenFill
+)
+
+func (s Screen) title() string {
+	switch s {
+	case ScreenAdd:
+		return "htf · add pattern"
+	case ScreenEdit:
+		return "htf · edit pattern"
+	case ScreenFill:
+		return "htf · fill in the blanks"
+	default:
+		return "htf · how the f*ck do i…"
+	}
+}
+
+// --- messages --------------------------------------------------------
+
+type (
+	patternsMsg      []pattern.Pattern
+	errMsg           struct{ err error }
+	savedMsg         struct{}
+	deletedMsg       struct{}
+	selectPatternMsg struct {
+		id      int64
+		command string
+	}
+	openFormMsg      struct{ edit *pattern.Pattern }
+	openFillMsg      struct{ pattern pattern.Pattern }
+	closeFormMsg     struct{}
+	saveRequestMsg   struct{ pattern pattern.Pattern }
+	deleteRequestMsg struct{ id int64 }
+)
+
+// emit wraps a message in a tea.Cmd so sub-models can signal the root.
+func emit(msg tea.Msg) tea.Cmd {
+	return func() tea.Msg { return msg }
+}
+
+// --- root model ------------------------------------------------------
+
+// App is the root Bubble Tea model.
+type App struct {
+	store  store.Store
+	screen Screen
+	view   viewModel
+	form   formModel
+	fill   fillModel
+	help   help.Model
+
+	width  int
+	height int
+	err    error
+
+	// Selected holds the command chosen in the view screen; main()
+	// prints it to stdout after the program exits.
+	Selected string
+}
+
+// New builds the root model around a store.
+func New(s store.Store) App {
+	return App{
+		store: s,
+		view:  newViewModel(s),
+		form:  newFormModel(),
+		fill:  newFillModel(),
+		help:  help.New(),
+	}
+}
+
+func (a App) Init() tea.Cmd {
+	return a.loadPatterns()
+}
+
+func (a App) loadPatterns() tea.Cmd {
+	return func() tea.Msg {
+		ps, err := a.store.List()
+		if err != nil {
+			return errMsg{err}
+		}
+		return patternsMsg(ps)
+	}
+}
+
+func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+
+	case tea.WindowSizeMsg:
+		a.width = msg.Width
+		a.height = msg.Height
+		a.layout()
+		return a, nil
+
+	case tea.KeyMsg:
+		// Global quit; everything else is screen-local.
+		if msg.String() == "ctrl+c" {
+			return a, tea.Quit
+		}
+		a.err = nil
+
+	case errMsg:
+		a.err = msg.err
+		return a, nil
+
+	case patternsMsg:
+		a.view.setPatterns(msg)
+		return a, nil
+
+	// --- intents from sub-models --------------------------------
+
+	case selectPatternMsg:
+		a.Selected = msg.command
+		id := msg.id
+		return a, func() tea.Msg {
+			// Best-effort usage bump; selection shouldn't fail on it.
+			_ = a.store.Touch(id)
+			return tea.Quit()
+		}
+
+	case openFormMsg:
+		if msg.edit != nil {
+			a.screen = ScreenEdit
+		} else {
+			a.screen = ScreenAdd
+		}
+		a.form.load(msg.edit)
+		return a, nil
+
+	case openFillMsg:
+		a.screen = ScreenFill
+		a.fill.load(msg.pattern)
+		return a, nil
+
+	case closeFormMsg:
+		a.screen = ScreenView
+		return a, nil
+
+	case saveRequestMsg:
+		return a, a.save(msg.pattern)
+
+	case deleteRequestMsg:
+		return a, a.delete(msg.id)
+
+	case savedMsg, deletedMsg:
+		a.screen = ScreenView
+		return a, a.loadPatterns()
+	}
+
+	// Route everything else to the active screen.
+	var cmd tea.Cmd
+	switch a.screen {
+	case ScreenView:
+		a.view, cmd = a.view.update(msg)
+	case ScreenAdd, ScreenEdit:
+		a.form, cmd = a.form.update(msg)
+	case ScreenFill:
+		a.fill, cmd = a.fill.update(msg)
+	}
+	return a, cmd
+}
+
+func (a App) save(p pattern.Pattern) tea.Cmd {
+	return func() tea.Msg {
+		var err error
+		if p.ID == 0 {
+			_, err = a.store.Add(p)
+		} else {
+			err = a.store.Update(p)
+		}
+		if err != nil {
+			return errMsg{err}
+		}
+		return savedMsg{}
+	}
+}
+
+func (a App) delete(id int64) tea.Cmd {
+	return func() tea.Msg {
+		if err := a.store.Delete(id); err != nil {
+			return errMsg{err}
+		}
+		return deletedMsg{}
+	}
+}
+
+// layout distributes the window size to sub-models.
+func (a *App) layout() {
+	// Horizontal/vertical space consumed by the app frame.
+	frameW, frameH := styleApp.GetFrameSize()
+	innerW := a.width - frameW
+	innerH := a.height - frameH
+
+	// Chrome inside the view screen: title(2) + search(1) + blank(1)
+	// + count line(2) + help(1).
+	listHeight := innerH - 7
+	a.view.setSize(innerW, listHeight)
+	a.form.setSize(innerW)
+	a.fill.setSize(innerW)
+	a.help.Width = innerW
+}
+
+func (a App) View() string {
+	body := ""
+	var helpView string
+
+	switch a.screen {
+	case ScreenView:
+		body = a.view.view()
+		if a.view.confirmDelete {
+			helpView = a.help.View(confirmKeys)
+		} else {
+			helpView = a.help.View(viewKeys)
+		}
+	case ScreenAdd, ScreenEdit:
+		body = a.form.view()
+		helpView = a.help.View(formKeys)
+	case ScreenFill:
+		body = a.fill.view()
+		helpView = a.help.View(fillKeys)
+	}
+
+	out := styleTitle.Render(a.screen.title()) + "\n" + body
+
+	if a.err != nil {
+		out += styleError.Render(fmt.Sprintf("✗ %v", a.err)) + "\n"
+	}
+	out += helpView
+
+	return styleApp.Render(out)
+}
+
+// Run starts the TUI and returns the command the user selected, if any.
+func Run(s store.Store) (string, error) {
+	// Render on stderr so stdout stays clean for the selected command
+	// (enables `eval "$(htf)"` and piping into pbcopy/xclip).
+	p := tea.NewProgram(New(s), tea.WithAltScreen(), tea.WithOutput(os.Stderr))
+	final, err := p.Run()
+	if err != nil {
+		return "", err
+	}
+	app, ok := final.(App)
+	if !ok {
+		return "", nil
+	}
+	return app.Selected, nil
+}
