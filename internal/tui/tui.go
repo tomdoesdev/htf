@@ -28,6 +28,7 @@ const (
 	ScreenAdd
 	ScreenEdit
 	ScreenFill
+	ScreenBuild
 )
 
 func (s Screen) title() string {
@@ -38,6 +39,8 @@ func (s Screen) title() string {
 		return "htf · edit pattern"
 	case ScreenFill:
 		return "htf · fill in the blanks"
+	case ScreenBuild:
+		return "htf · build pipeline"
 	default:
 		return "htf · how the f*ck do i…"
 	}
@@ -54,6 +57,10 @@ type (
 		id      int64
 		command string
 	}
+	selectPipelineMsg struct {
+		ids     []int64
+		command string
+	}
 	copyCommandMsg struct {
 		command string
 		quit    bool
@@ -64,6 +71,19 @@ type (
 	}
 	openFormMsg      struct{ edit *pattern.Pattern }
 	openFillMsg      struct{ pattern pattern.Pattern }
+	openBuilderMsg   struct{}
+	closeBuilderMsg  struct{}
+	openStageFillMsg struct {
+		pattern pattern.Pattern
+		values  map[string]string
+		index   int
+	}
+	stageFilledMsg struct {
+		pattern pattern.Pattern
+		values  map[string]string
+		index   int
+	}
+	closeFillMsg     struct{ returnTo Screen }
 	closeFormMsg     struct{}
 	saveRequestMsg   struct{ pattern pattern.Pattern }
 	deleteRequestMsg struct{ id int64 }
@@ -78,12 +98,13 @@ func emit(msg tea.Msg) tea.Cmd {
 
 // App is the root Bubble Tea model.
 type App struct {
-	store  store.Store
-	screen Screen
-	view   viewModel
-	form   formModel
-	fill   fillModel
-	help   help.Model
+	store   store.Store
+	screen  Screen
+	view    viewModel
+	form    formModel
+	fill    fillModel
+	builder builderModel
+	help    help.Model
 
 	width  int
 	height int
@@ -93,8 +114,8 @@ type App struct {
 	// outcomes can be tested without depending on a desktop session.
 	writeClipboard func(string) error
 
-	// Selected holds the command chosen in the view screen; main()
-	// prints it to stdout after the program exits.
+	// Selected holds the command completed by a TUI flow; main() prints it to
+	// stdout after the program exits so terminal rendering cannot contaminate it.
 	Selected string
 }
 
@@ -105,6 +126,7 @@ func New(s store.Store) App {
 		view:           newViewModel(),
 		form:           newFormModel(),
 		fill:           newFillModel(),
+		builder:        newBuilderModel(),
 		help:           help.New(),
 		writeClipboard: clipboard.WriteAll,
 	}
@@ -146,6 +168,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case patternsMsg:
 		a.view.setPatterns(msg)
+		a.builder.setPatterns(msg)
 		return a, nil
 
 	// --- intents from sub-models --------------------------------
@@ -156,6 +179,18 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, func() tea.Msg {
 			// Best-effort usage bump; selection shouldn't fail on it.
 			_ = a.store.Touch(id)
+			return tea.Quit()
+		}
+
+	case selectPipelineMsg:
+		a.Selected = msg.command
+		ids := append([]int64(nil), msg.ids...)
+		return a, func() tea.Msg {
+			// Every occurrence counts as a use; failures remain best effort so
+			// a stale/deleted source cannot prevent output of its snapshot.
+			for _, id := range ids {
+				_ = a.store.Touch(id)
+			}
 			return tea.Quit()
 		}
 
@@ -191,6 +226,28 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.fill.load(msg.pattern)
 		return a, nil
 
+	case openBuilderMsg:
+		a.screen = ScreenBuild
+		return a, nil
+
+	case closeBuilderMsg:
+		a.screen = ScreenView
+		return a, nil
+
+	case openStageFillMsg:
+		a.screen = ScreenFill
+		a.fill.loadStage(msg.pattern, msg.values, msg.index)
+		return a, nil
+
+	case stageFilledMsg:
+		a.builder.commitStage(msg.index, msg.pattern, msg.values)
+		a.screen = ScreenBuild
+		return a, nil
+
+	case closeFillMsg:
+		a.screen = msg.returnTo
+		return a, nil
+
 	case closeFormMsg:
 		a.screen = ScreenView
 		return a, nil
@@ -215,6 +272,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.form, cmd = a.form.update(msg)
 	case ScreenFill:
 		a.fill, cmd = a.fill.update(msg)
+	case ScreenBuild:
+		a.builder, cmd = a.builder.update(msg)
 	}
 	return a, cmd
 }
@@ -264,6 +323,8 @@ func (a *App) layout() {
 	a.view.setSize(innerW, listHeight)
 	a.form.setSize(innerW)
 	a.fill.setSize(innerW)
+	// Builder receives the body height after title and help chrome.
+	a.builder.setSize(innerW, max(1, innerH-3))
 	a.help.Width = innerW
 }
 
@@ -284,7 +345,18 @@ func (a App) View() string {
 		helpView = a.help.View(formKeys)
 	case ScreenFill:
 		body = a.fill.view()
-		helpView = a.help.View(fillKeys)
+		if a.fill.context == fillPipelineStage {
+			helpView = a.help.View(stageFillKeys)
+		} else {
+			helpView = a.help.View(fillKeys)
+		}
+	case ScreenBuild:
+		body = a.builder.view()
+		if a.builder.focus == builderPipelineFocus {
+			helpView = a.help.View(builderPipelineKeys)
+		} else {
+			helpView = a.help.View(builderLibraryKeys)
+		}
 	}
 
 	out := styleTitle.Render(a.screen.title()) + "\n" + body

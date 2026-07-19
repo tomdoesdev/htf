@@ -17,6 +17,7 @@ type viewKeyMap struct {
 	Add    key.Binding
 	Edit   key.Binding
 	Delete key.Binding
+	Build  key.Binding
 	Clear  key.Binding
 	Quit   key.Binding
 }
@@ -50,6 +51,10 @@ var viewKeys = viewKeyMap{
 		key.WithKeys("ctrl+x"),
 		key.WithHelp("ctrl+x", "delete"),
 	),
+	Build: key.NewBinding(
+		key.WithKeys("ctrl+b"),
+		key.WithHelp("ctrl+b", "build pipeline"),
+	),
 	Clear: key.NewBinding(
 		key.WithKeys("esc"),
 		key.WithHelp("esc", "clear/quit"),
@@ -61,15 +66,77 @@ var viewKeys = viewKeyMap{
 }
 
 func (k viewKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Select, k.Copy, k.Add, k.Edit, k.Delete}
+	return []key.Binding{k.Select, k.Copy, k.Build, k.Add, k.Edit, k.Delete}
 }
 
 func (k viewKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Select, k.Copy},
-		{k.Add, k.Edit, k.Delete},
+		{k.Build, k.Add, k.Edit, k.Delete},
 		{k.Clear, k.Quit},
 	}
+}
+
+// --- pipeline builder ------------------------------------------------
+
+type builderCommonKeyMap struct {
+	Switch key.Binding
+	Use    key.Binding
+	Copy   key.Binding
+	Back   key.Binding
+}
+
+var builderCommonKeys = builderCommonKeyMap{
+	Switch: key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch pane")),
+	Use:    key.NewBinding(key.WithKeys("ctrl+s"), key.WithHelp("ctrl+s", "use pipeline")),
+	Copy:   key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy and exit")),
+	Back:   key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear/back")),
+}
+
+type builderLibraryKeyMap struct {
+	Up   key.Binding
+	Down key.Binding
+	Add  key.Binding
+}
+
+var builderLibraryKeys = builderLibraryKeyMap{
+	Up:   key.NewBinding(key.WithKeys("up", "ctrl+p"), key.WithHelp("↑", "up")),
+	Down: key.NewBinding(key.WithKeys("down", "ctrl+n"), key.WithHelp("↓", "down")),
+	Add:  key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "add stage")),
+}
+
+func (k builderLibraryKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{k.Add, builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy, builderCommonKeys.Back}
+}
+
+func (k builderLibraryKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{k.Up, k.Down, k.Add}, {builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy}, {builderCommonKeys.Back}}
+}
+
+type builderPipelineKeyMap struct {
+	Up      key.Binding
+	Down    key.Binding
+	Earlier key.Binding
+	Later   key.Binding
+	Edit    key.Binding
+	Remove  key.Binding
+}
+
+var builderPipelineKeys = builderPipelineKeyMap{
+	Up:      key.NewBinding(key.WithKeys("up", "ctrl+p"), key.WithHelp("↑", "select earlier")),
+	Down:    key.NewBinding(key.WithKeys("down", "ctrl+n"), key.WithHelp("↓", "select later")),
+	Earlier: key.NewBinding(key.WithKeys("left"), key.WithHelp("←", "move earlier")),
+	Later:   key.NewBinding(key.WithKeys("right"), key.WithHelp("→", "move later")),
+	Edit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit fields")),
+	Remove:  key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "remove stage")),
+}
+
+func (k builderPipelineKeyMap) ShortHelp() []key.Binding {
+	return []key.Binding{k.Edit, k.Remove, k.Earlier, k.Later, builderCommonKeys.Switch, builderCommonKeys.Use, builderCommonKeys.Copy}
+}
+
+func (k builderPipelineKeyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{{k.Up, k.Down, k.Earlier, k.Later}, {k.Edit, k.Remove, builderCommonKeys.Switch}, {builderCommonKeys.Use, builderCommonKeys.Copy, builderCommonKeys.Back}}
 }
 
 // --- delete confirmation ---------------------------------------------
@@ -161,10 +228,29 @@ var fillKeys = fillKeyMap{
 	),
 }
 
+var stageFillKeys = fillKeyMap{
+	Next: fillKeys.Next,
+	Prev: fillKeys.Prev,
+	Use: key.NewBinding(
+		key.WithKeys("ctrl+s"),
+		key.WithHelp("ctrl+s", "save stage"),
+	),
+	Cancel: fillKeys.Cancel,
+}
+
 func (k fillKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Next, k.Use, k.Copy, k.Cancel}
+	bindings := []key.Binding{k.Next, k.Use}
+	if k.Copy.Enabled() {
+		bindings = append(bindings, k.Copy)
+	}
+	return append(bindings, k.Cancel)
 }
 
 func (k fillKeyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{{k.Next, k.Prev}, {k.Use, k.Copy, k.Cancel}}
+	actions := []key.Binding{k.Use}
+	if k.Copy.Enabled() {
+		actions = append(actions, k.Copy)
+	}
+	actions = append(actions, k.Cancel)
+	return [][]key.Binding{{k.Next, k.Prev}, actions}
 }

@@ -527,3 +527,186 @@ func TestCopySetsStatus(t *testing.T) {
 		t.Errorf("copy should set a status message")
 	}
 }
+
+// addBuilderStage searches the builder library, adds its only expected match,
+// and clears the query so the next test action starts from the full library.
+func addBuilderStage(t *testing.T, app App, query string) App {
+	t.Helper()
+	app = keys(t, app, query)
+	if len(app.builder.browser.results) != 1 {
+		t.Fatalf("builder query %q returned %d results", query, len(app.builder.browser.results))
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenBuild {
+		t.Fatalf("adding non-templated stage left builder for screen %v", app.screen)
+	}
+	return drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+}
+
+func TestBuilderAddsReordersAndRemovesStages(t *testing.T) {
+	app := testApp(t,
+		pattern.Pattern{Command: "cat app.log", Description: "read log"},
+		pattern.Pattern{Command: "grep error", Description: "filter errors"},
+		pattern.Pattern{Command: "sort", Description: "sort lines"},
+	)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	if app.screen != ScreenBuild {
+		t.Fatalf("ctrl+b opened screen %v", app.screen)
+	}
+
+	app = addBuilderStage(t, app, "read log")
+	app = addBuilderStage(t, app, "filter errors")
+	app = addBuilderStage(t, app, "sort lines")
+	if got, want := app.builder.pipeline.Command(), "cat app.log | grep error | sort"; got != want {
+		t.Fatalf("pipeline = %q, want %q", got, want)
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyLeft})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyLeft})
+	if got, want := app.builder.pipeline.Command(), "sort | cat app.log | grep error"; got != want {
+		t.Fatalf("reordered pipeline = %q, want %q", got, want)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyDown})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	if got, want := app.builder.pipeline.Command(), "sort | grep error"; got != want {
+		t.Fatalf("pipeline after removal = %q, want %q", got, want)
+	}
+}
+
+func TestBuilderFillsEditsAndCancelsTemplatedStage(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "grep {{term}}"})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.screen != ScreenFill || app.fill.context != fillPipelineStage {
+		t.Fatalf("templated stage opened screen/context %v/%v", app.screen, app.fill.context)
+	}
+	if view := app.View(); strings.Contains(view, "copy and exit") || !strings.Contains(view, "save stage") {
+		t.Fatalf("stage fill help has the wrong actions: %q", view)
+	}
+	app = keys(t, app, "error")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if app.screen != ScreenBuild || app.builder.pipeline.Command() != "grep error" {
+		t.Fatalf("filled stage was not committed: screen=%v command=%q", app.screen, app.builder.pipeline.Command())
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if got := app.fill.inputs[0].Value(); got != "error" {
+		t.Fatalf("edit did not restore explicit value: %q", got)
+	}
+	app.fill.inputs[0].SetValue("warning")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if got := app.builder.pipeline.Command(); got != "grep error" {
+		t.Fatalf("cancel changed stage: %q", got)
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app.fill.inputs[0].SetValue("warning")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if got := app.builder.pipeline.Command(); got != "grep warning" {
+		t.Fatalf("edited pipeline = %q", got)
+	}
+}
+
+func TestBuilderStateSurvivesBrowseAndLibraryMutation(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "printf old"})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenView {
+		t.Fatalf("esc should return to browse, got %v", app.screen)
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlE})
+	app = keys(t, app, " changed")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if got := app.builder.pipeline.Command(); got != "printf old" {
+		t.Fatalf("library edit changed stage snapshot: %q", got)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
+	app = keys(t, app, "y")
+	if len(app.builder.browser.all) != 0 || app.builder.pipeline.Command() != "printf old" {
+		t.Fatalf("library deletion changed builder: library=%d pipeline=%q", len(app.builder.browser.all), app.builder.pipeline.Command())
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	if app.screen != ScreenBuild || !strings.Contains(app.View(), "printf old") {
+		t.Fatalf("builder state was not retained: screen=%v view=%q", app.screen, app.View())
+	}
+}
+
+type touchTrackingStore struct {
+	store.Store
+	touched []int64
+}
+
+func (s *touchTrackingStore) Touch(id int64) error {
+	s.touched = append(s.touched, id)
+	return s.Store.Touch(id)
+}
+
+func TestBuilderOutputsPipelineAndTouchesEveryOccurrence(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "grep error"})
+	tracking := &touchTrackingStore{Store: app.store}
+	app.store = tracking
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	if got, want := app.Selected, "grep error | grep error"; got != want {
+		t.Fatalf("Selected = %q, want %q", got, want)
+	}
+	if len(tracking.touched) != 2 || tracking.touched[0] != tracking.touched[1] {
+		t.Fatalf("touches = %v, want duplicate source IDs", tracking.touched)
+	}
+}
+
+func TestBuilderCopySuccessDoesNotTouchAndFailureStaysOpen(t *testing.T) {
+	app := testApp(t, pattern.Pattern{Command: "cat app.log"})
+	tracking := &touchTrackingStore{Store: app.store}
+	app.store = tracking
+	var copied string
+	app.writeClipboard = func(command string) error {
+		copied = command
+		return nil
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	if copied != "cat app.log" || app.Selected != "" || len(tracking.touched) != 0 {
+		t.Fatalf("copy result: copied=%q selected=%q touches=%v", copied, app.Selected, tracking.touched)
+	}
+
+	app = testApp(t, pattern.Pattern{Command: "cat app.log"})
+	app.writeClipboard = func(string) error { return fmt.Errorf("clipboard unavailable") }
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
+	if app.screen != ScreenBuild || app.err == nil || !strings.Contains(app.err.Error(), "clipboard unavailable") {
+		t.Fatalf("copy failure did not stay in builder with error: screen=%v err=%v", app.screen, app.err)
+	}
+}
+
+func TestBuilderEmptySearchEscapeAndNarrowLayout(t *testing.T) {
+	app := testApp(t, seedPatterns()...)
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlB})
+	app = keys(t, app, "git")
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenBuild || app.builder.browser.search.Value() != "" {
+		t.Fatalf("first esc should only clear builder search")
+	}
+	app = drain(t, app, tea.WindowSizeMsg{Width: 16, Height: 8})
+	if view := app.View(); view == "" {
+		t.Fatal("narrow builder rendered empty output")
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if app.builder.status != "pipeline is empty" || app.Selected != "" {
+		t.Fatalf("empty completion feedback=%q selected=%q", app.builder.status, app.Selected)
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.screen != ScreenView {
+		t.Fatalf("second esc should return to browse, got %v", app.screen)
+	}
+}

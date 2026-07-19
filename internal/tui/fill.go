@@ -13,19 +13,40 @@ import (
 // fillModel prompts for values for a pattern's {{placeholders}} and
 // shows a live preview of the substituted command before handing it
 // back for selection.
+type fillContext uint8
+
+const (
+	fillStandalone fillContext = iota
+	fillPipelineStage
+)
+
 type fillModel struct {
-	p      pattern.Pattern
-	phs    []pattern.Placeholder
-	inputs []textinput.Model
-	focus  int
-	width  int
+	p          pattern.Pattern
+	phs        []pattern.Placeholder
+	inputs     []textinput.Model
+	focus      int
+	width      int
+	context    fillContext
+	stageIndex int
 }
 
 func newFillModel() fillModel { return fillModel{} }
 
 func (m *fillModel) load(p pattern.Pattern) {
+	m.loadWithValues(p, nil, fillStandalone, -1)
+}
+
+// loadStage prepares a fill form that returns values to the pipeline builder.
+// Existing explicit values are restored when editing an assembled stage.
+func (m *fillModel) loadStage(p pattern.Pattern, values map[string]string, index int) {
+	m.loadWithValues(p, values, fillPipelineStage, index)
+}
+
+func (m *fillModel) loadWithValues(p pattern.Pattern, values map[string]string, context fillContext, index int) {
 	m.p = p
 	m.phs = p.Placeholders()
+	m.context = context
+	m.stageIndex = index
 	m.inputs = make([]textinput.Model, len(m.phs))
 	for i, ph := range m.phs {
 		ti := textinput.New()
@@ -33,6 +54,9 @@ func (m *fillModel) load(p pattern.Pattern) {
 		// Defaults show as dim placeholder text; leaving the field
 		// blank falls back to them, so typing never needs a clear.
 		ti.Placeholder = ph.Default
+		if value, ok := values[ph.Name]; ok {
+			ti.SetValue(value)
+		}
 		ti.Width = max(10, m.width-8)
 		m.inputs[i] = ti
 	}
@@ -88,6 +112,9 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 		return pattern.Fill(m.p.Command, m.values())
 	}
 	use := func() (fillModel, tea.Cmd) {
+		if m.context == fillPipelineStage {
+			return m, emit(stageFilledMsg{pattern: m.p, values: m.values(), index: m.stageIndex})
+		}
 		return m, emit(selectPatternMsg{id: m.p.ID, command: filledCommand()})
 	}
 
@@ -96,10 +123,17 @@ func (m fillModel) update(msg tea.Msg) (fillModel, tea.Cmd) {
 		return use()
 
 	case key.Matches(keyMsg, fillKeys.Copy):
+		if m.context == fillPipelineStage {
+			return m, nil
+		}
 		return m, emit(copyCommandMsg{command: filledCommand(), quit: true})
 
 	case key.Matches(keyMsg, fillKeys.Cancel):
-		return m, emit(closeFormMsg{})
+		returnTo := ScreenView
+		if m.context == fillPipelineStage {
+			returnTo = ScreenBuild
+		}
+		return m, emit(closeFillMsg{returnTo: returnTo})
 
 	case key.Matches(keyMsg, fillKeys.Next):
 		m.setFocus(m.focus + 1)

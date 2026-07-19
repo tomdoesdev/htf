@@ -77,6 +77,7 @@ bubble to the top, shell-history style.
 | ↑/↓, ctrl+p/n  | move cursor                                   |
 | enter          | select — prints the command to stdout on exit; opens the fill screen for templates |
 | ctrl+y         | copy selected command to clipboard            |
+| ctrl+b         | open the pipeline builder                      |
 | ctrl+a         | add screen                                    |
 | ctrl+e         | edit selected pattern                         |
 | ctrl+x         | delete selected (asks y/n)                    |
@@ -90,6 +91,24 @@ cancels.
 When filling a command template, `ctrl+s` uses the rendered command and
 prints it to stdout on exit. `ctrl+y` copies the rendered command to the
 clipboard and exits without printing it.
+
+### Pipeline builder
+
+Press `ctrl+b` from the main screen to build an ordered command pipeline from
+saved patterns. The upper pane shows the stages and combined command while the
+lower pane remains a searchable pattern library. Pipelines live only for the
+current TUI session.
+
+In the library pane, search normally and press `enter` to add the selected
+pattern. Templates open the familiar fill screen before being appended; the
+same pattern can be added multiple times with independent values. Press `tab`
+to focus the pipeline pane, then use `up`/`down` to select a stage, `enter` to
+edit its fields, `left`/`right` to reorder it, or `ctrl+x` to remove it.
+
+From either pane, `ctrl+s` prints the combined pipeline to stdout and exits,
+while `ctrl+y` copies it and exits without printing. `esc` clears a builder
+search first, then returns to the main screen without discarding the in-progress
+pipeline.
 
 ### Shell integration
 
@@ -133,11 +152,14 @@ the old binary and import into this release when preserving an old library.
 ```
 main.go              urfave/cli v3 entrypoint: `add` subcommand + default TUI action
 internal/pattern/    Pattern domain type, tag parsing, search-text assembly
+internal/pipeline/   Session-only ordered pipeline and filled-stage snapshots
 internal/search/     shared exact/word-prefix/fuzzy ranking
 internal/store/      Store interface + SQLite implementation
 internal/tui/        Bubble Tea app
   tui.go             root model: screen routing, store side-effects, help bar
-  view.go            search/browse screen
+  browser.go         reusable ranked pattern browser
+  view.go            main library actions and rendering helpers
+  builder.go         two-pane pipeline assembly screen
   form.go            shared add/edit form
   fill.go            placeholder fill screen with live preview
   keys.go            per-screen keymaps (drives context-aware help)

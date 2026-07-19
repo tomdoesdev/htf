@@ -5,98 +5,20 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 
 	"htf/internal/pattern"
-	patternsearch "htf/internal/search"
 )
 
-// result is a pattern plus the character positions (byte offsets into
-// the command) that matched the current query, used for highlighting.
-type result struct {
-	pattern pattern.Pattern
-	matched map[int]struct{}
-}
-
-const itemHeight = 2 // lines per rendered pattern
-
 type viewModel struct {
-	search        textinput.Model
-	all           []pattern.Pattern
-	results       []result
-	cursor        int
-	offset        int
+	patternBrowserModel
 	confirmDelete bool
 	status        string // transient clipboard feedback
-	width         int
-	height        int // lines available for the results list
 }
 
 func newViewModel() viewModel {
-	ti := textinput.New()
-	ti.Placeholder = "type to search commands, descriptions, tags…"
-	ti.Prompt = "🔍 "
-	ti.Focus()
-	return viewModel{search: ti}
-}
-
-func (m *viewModel) setPatterns(ps []pattern.Pattern) {
-	m.all = ps
-	m.refilter()
-}
-
-func (m *viewModel) setSize(width, listHeight int) {
-	m.width = width
-	m.height = listHeight
-	m.search.Width = max(10, width-6)
-	m.clampCursor()
-}
-
-// refilter recomputes results from the current query and mode.
-func (m *viewModel) refilter() {
-	query := strings.TrimSpace(m.search.Value())
-	m.results = m.results[:0]
-	for _, match := range patternsearch.Rank(query, m.all) {
-		matched := make(map[int]struct{}, len(match.CommandMatches))
-		for _, index := range match.CommandMatches {
-			matched[index] = struct{}{}
-		}
-		m.results = append(m.results, result{pattern: match.Pattern, matched: matched})
-	}
-	m.clampCursor()
-}
-
-func (m *viewModel) clampCursor() {
-	if m.cursor >= len(m.results) {
-		m.cursor = len(m.results) - 1
-	}
-	if m.cursor < 0 {
-		m.cursor = 0
-	}
-	m.scrollIntoView()
-}
-
-func (m *viewModel) scrollIntoView() {
-	visible := max(1, m.height/itemHeight)
-	if m.cursor < m.offset {
-		m.offset = m.cursor
-	}
-	if m.cursor >= m.offset+visible {
-		m.offset = m.cursor - visible + 1
-	}
-	if m.offset < 0 {
-		m.offset = 0
-	}
-}
-
-func (m *viewModel) current() (pattern.Pattern, bool) {
-	if len(m.results) == 0 {
-		return pattern.Pattern{}, false
-	}
-	return m.results[m.cursor].pattern, true
+	return viewModel{patternBrowserModel: newPatternBrowserModel()}
 }
 
 func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
@@ -126,13 +48,11 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 
 	switch {
 	case key.Matches(keyMsg, viewKeys.Up):
-		m.cursor--
-		m.clampCursor()
+		m.moveCursor(-1)
 		return m, nil
 
 	case key.Matches(keyMsg, viewKeys.Down):
-		m.cursor++
-		m.clampCursor()
+		m.moveCursor(1)
 		return m, nil
 
 	case key.Matches(keyMsg, viewKeys.Select):
@@ -166,66 +86,23 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 		}
 		return m, nil
 
+	case key.Matches(keyMsg, viewKeys.Build):
+		return m, emit(openBuilderMsg{})
+
 	case key.Matches(keyMsg, viewKeys.Clear):
-		if m.search.Value() != "" {
-			m.search.SetValue("")
-			m.refilter()
+		if m.clearSearch() {
 			return m, nil
 		}
 		return m, tea.Quit
 	}
 
 	// Everything else goes to the search input.
-	var cmd tea.Cmd
-	m.search, cmd = m.search.Update(msg)
-	m.refilter()
-	return m, cmd
+	return m, m.updateSearch(msg)
 }
 
 func (m viewModel) view() string {
 	var b strings.Builder
-
-	b.WriteString(m.search.View())
-	b.WriteString("\n\n")
-
-	if len(m.results) == 0 {
-		if len(m.all) == 0 {
-			b.WriteString(styleDim.Render("library is empty — press ctrl+a to add your first pattern"))
-		} else {
-			b.WriteString(styleDim.Render("no matches"))
-		}
-		b.WriteString("\n")
-	} else {
-		visible := max(1, m.height/itemHeight)
-		end := min(m.offset+visible, len(m.results))
-
-		for i := m.offset; i < end; i++ {
-			res := m.results[i]
-			selected := i == m.cursor
-
-			marker := "  "
-			cmdStyle := styleCommand
-			if selected {
-				marker = styleCursor.Render("▌ ")
-				cmdStyle = styleCommandSelected
-			}
-			b.WriteString(marker)
-			b.WriteString(ansi.Truncate(
-				renderCommand(res.pattern.Command, res.matched, cmdStyle),
-				max(1, m.width-2), "…",
-			))
-			b.WriteString("\n")
-
-			b.WriteString("  ")
-			b.WriteString(ansi.Truncate(renderMeta(res.pattern), max(1, m.width-2), "…"))
-			b.WriteString("\n")
-		}
-	}
-
-	b.WriteString("\n")
-	b.WriteString(styleDim.Render(
-		fmt.Sprintf("%d/%d patterns", len(m.results), len(m.all)),
-	))
+	b.WriteString(m.patternBrowserModel.view(true, "library is empty — press ctrl+a to add your first pattern"))
 	switch {
 	case m.confirmDelete:
 		if p, ok := m.current(); ok {
