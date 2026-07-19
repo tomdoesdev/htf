@@ -1,7 +1,3 @@
-// htf — "how the f*ck do i…" — a personal CLI pattern toolkit.
-//
-//	htf add "tar -xzvf file.tar.gz" -d "extract gzipped tarball" -t tar,files
-//	htf   # opens the TUI (search / view / add / edit / delete)
 package main
 
 import (

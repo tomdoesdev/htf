@@ -10,8 +10,6 @@ make build        # go build -o ./bin/htf .
 mv ./bin/htf ~/bin/     # or wherever
 ```
 
-Requires cgo for `mattn/go-sqlite3` (works out of the box on macOS).
-
 ## Usage
 
 ### Quick add from the shell
@@ -169,49 +167,9 @@ Override the location with `$HTF_DB`. This storage layout is intentionally a
 breaking change: databases from earlier releases are not migrated. Export with
 the old binary and import into this release when preserving an old library.
 
-## Architecture
-
-```
-main.go              urfave/cli v3 entrypoint: `add` subcommand + default TUI action
-internal/pattern/    Pattern domain type, tag parsing, search-text assembly
-internal/pipeline/   Session-only ordered pipeline and filled-stage snapshots
-internal/history/    Persistent rendered-command and source-stage snapshots
-internal/search/     shared exact/word-prefix/fuzzy ranking
-internal/store/      Store interface + SQLite implementation
-internal/tui/        Bubble Tea app
-  tui.go             root model: screen routing, store side-effects, help bar
-  browser.go         reusable ranked pattern browser
-  view.go            main library actions and rendering helpers
-  builder.go         two-pane pipeline assembly screen
-  history.go         searchable command history and reuse intents
-  form.go            shared add/edit form
-  fill.go            placeholder fill screen with live preview
-  keys.go            per-screen keymaps (drives context-aware help)
-  styles.go          lipgloss styles
-pkg/xdgbd/           cross-platform config/state/cache path resolution
-```
-
-Extension points, deliberately:
-
-- **Backends** — everything depends on `store.Store`. A Turso/libsql
-  backend is one implementation plus a switch in `openStore()`.
-- **Screens** — sub-models never touch the store; they emit typed intent
-  messages (`saveRequestMsg`, `deleteRequestMsg`, …) that the root
-  handles. A new screen is a sub-model + keymap + a `Screen` constant +
-  a routing case, and the help bar picks it up automatically.
-- **Search** — `internal/search` owns ranking and highlight offsets for both
-  CLI and TUI callers. Persistence remains unaware of search behavior.
-- **Schema** — migrations are an append-only slice tracked by
-  `PRAGMA user_version` and serialized across concurrently starting processes.
-
 ## Tests
 
 ```sh
 make check   # format check, vet, tests, and build
 make race    # race-enabled tests
 ```
-
-Covers store CRUD and concurrent initialization, schema migration and history
-retention, hybrid search ranking, CLI import/export/search, placeholder
-parsing/filling, `xdgbd`, and full TUI flows by driving Bubble Tea models with
-synthetic key events.
