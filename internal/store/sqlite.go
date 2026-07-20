@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -136,6 +137,23 @@ func (s *SQLite) Add(p pattern.Pattern) (int64, error) {
 		return 0, fmt.Errorf("read inserted pattern ID: %w", err)
 	}
 	return id, nil
+}
+
+// Get returns one pattern by its stable database ID.
+func (s *SQLite) Get(id int64) (pattern.Pattern, error) {
+	var p pattern.Pattern
+	var tags string
+	err := s.db.QueryRow(
+		`SELECT id, command, description, tags FROM patterns WHERE id = ?`, id,
+	).Scan(&p.ID, &p.Command, &p.Description, &tags)
+	if errors.Is(err, sql.ErrNoRows) {
+		return pattern.Pattern{}, ErrNotFound
+	}
+	if err != nil {
+		return pattern.Pattern{}, fmt.Errorf("get pattern: %w", err)
+	}
+	p.Tags = pattern.ParseTags(tags)
+	return p, nil
 }
 
 // Update validates and replaces an existing normalized pattern.
@@ -287,8 +305,9 @@ func (s *SQLite) List() ([]pattern.Pattern, error) {
 	return patterns, nil
 }
 
-// Merge atomically normalizes, de-duplicates, and inserts imported patterns.
-func (s *SQLite) Merge(incoming []pattern.Pattern) (ImportResult, error) {
+// Merge atomically normalizes and de-duplicates imported patterns. Replacement
+// updates only user-authored metadata, preserving usage and creation history.
+func (s *SQLite) Merge(incoming []pattern.Pattern, replace bool) (ImportResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("begin pattern merge: %w", err)
@@ -316,6 +335,7 @@ func (s *SQLite) Merge(incoming []pattern.Pattern) (ImportResult, error) {
 	}
 
 	var result ImportResult
+	processed := make(map[string]struct{}, len(incoming))
 	for _, raw := range incoming {
 		p := raw.Normalize()
 		if p.Command == "" {
@@ -325,8 +345,26 @@ func (s *SQLite) Merge(incoming []pattern.Pattern) (ImportResult, error) {
 		if err := p.Validate(); err != nil {
 			return ImportResult{}, err
 		}
-		if _, exists := seen[p.Command]; exists {
+		if _, duplicate := processed[p.Command]; duplicate {
 			result.Skipped++
+			continue
+		}
+		processed[p.Command] = struct{}{}
+		if _, exists := seen[p.Command]; exists {
+			if !replace {
+				result.Skipped++
+				continue
+			}
+			if _, err := tx.Exec(
+				`UPDATE patterns
+				    SET description = ?, tags = ?,
+				        updated_at = strftime('%Y-%m-%d %H:%M:%f','now')
+				  WHERE command = ?`,
+				p.Description, p.TagString(), p.Command,
+			); err != nil {
+				return ImportResult{}, fmt.Errorf("replace pattern metadata: %w", err)
+			}
+			result.Updated++
 			continue
 		}
 		if _, err := tx.Exec(

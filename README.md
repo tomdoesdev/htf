@@ -57,8 +57,12 @@ variables expand to an empty string.
 ```sh
 htf search "extract tarball" -n 1    # exact words first, fuzzy abbreviations too
 htf list                             # TSV dump: id, command, tags, description
+htf show 12                          # print one pattern by ID
+htf edit 12 -d "updated description" # change only the supplied fields
+htf delete 12                        # delete immediately by ID
 htf export > patterns.json           # backup / sync
 htf import patterns.json             # merge (skips exact duplicates)
+htf import --replace patterns.json   # also refresh matching descriptions and tags
 ```
 
 ### TUI

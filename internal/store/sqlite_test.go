@@ -45,6 +45,10 @@ func TestRoundtrip(t *testing.T) {
 	if len(got.Tags) != 2 || got.Tags[0] != "grep" || got.Tags[1] != "search" {
 		t.Errorf("unexpected tags: %v", got.Tags)
 	}
+	got, err = s.Get(id)
+	if err != nil || got.Command != "grep -rn TODO ." {
+		t.Fatalf("get after add: %+v, %v", got, err)
+	}
 
 	got.Command = "grep -rin TODO ."
 	got.Tags = []string{"grep"}
@@ -87,6 +91,9 @@ func TestListNewestFirst(t *testing.T) {
 
 func TestUpdateDeleteMissing(t *testing.T) {
 	s := testStore(t)
+	if _, err := s.Get(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("get missing: expected ErrNotFound, got %v", err)
+	}
 	if err := s.Update(pattern.Pattern{ID: 99, Command: "x"}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("update missing: expected ErrNotFound, got %v", err)
 	}
@@ -207,7 +214,7 @@ func TestMergeIsAtomicAndDeduplicates(t *testing.T) {
 		{Command: " new ", Tags: []string{" one ", "one"}},
 		{Command: "existing"},
 		{Command: "   "},
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -215,7 +222,7 @@ func TestMergeIsAtomicAndDeduplicates(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 
-	if _, err := s.Merge([]pattern.Pattern{{Command: "before error"}, {Command: "bad\x00command"}}); !errors.Is(err, pattern.ErrInvalidText) {
+	if _, err := s.Merge([]pattern.Pattern{{Command: "before error"}, {Command: "bad\x00command"}}, false); !errors.Is(err, pattern.ErrInvalidText) {
 		t.Fatalf("expected validation failure, got %v", err)
 	}
 	patterns, _ := s.List()
@@ -223,6 +230,39 @@ func TestMergeIsAtomicAndDeduplicates(t *testing.T) {
 		if p.Command == "before error" {
 			t.Fatal("failed merge committed a partial row")
 		}
+	}
+}
+
+func TestMergeCanReplaceExistingMetadata(t *testing.T) {
+	s := testStore(t)
+	id, err := s.Add(pattern.Pattern{Command: "existing", Description: "old", Tags: []string{"old"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Merge([]pattern.Pattern{
+		{Command: "existing", Description: "new", Tags: []string{"updated"}},
+		{Command: "existing", Description: "ignored duplicate"},
+		{Command: "added"},
+	}, true)
+	if err != nil {
+		t.Fatalf("replace merge: %v", err)
+	}
+	if result.Added != 1 || result.Updated != 1 || result.Skipped != 1 {
+		t.Fatalf("replace result = %+v", result)
+	}
+	got, err := s.Get(id)
+	if err != nil || got.Description != "new" || len(got.Tags) != 1 || got.Tags[0] != "updated" {
+		t.Fatalf("replaced pattern = %+v, %v", got, err)
+	}
+	if _, err := s.Merge([]pattern.Pattern{
+		{Command: "existing", Description: "must roll back"},
+		{Command: "bad\x00command"},
+	}, true); !errors.Is(err, pattern.ErrInvalidText) {
+		t.Fatalf("replace validation error = %v", err)
+	}
+	got, err = s.Get(id)
+	if err != nil || got.Description != "new" {
+		t.Fatalf("failed replace committed metadata: %+v, %v", got, err)
 	}
 }
 

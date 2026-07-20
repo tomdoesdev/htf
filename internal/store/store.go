@@ -15,6 +15,7 @@ var ErrNotFound = errors.New("pattern not found")
 // ImportResult summarizes an atomic merge into a store.
 type ImportResult struct {
 	Added   int
+	Updated int
 	Skipped int
 }
 
@@ -22,6 +23,8 @@ type ImportResult struct {
 type Store interface {
 	// Add saves a new pattern and returns its assigned ID.
 	Add(p pattern.Pattern) (int64, error)
+	// Get returns one pattern by ID.
+	Get(id int64) (pattern.Pattern, error)
 	// Update replaces the stored pattern with the same ID.
 	Update(p pattern.Pattern) error
 	// Delete removes a pattern by ID.
@@ -36,8 +39,8 @@ type Store interface {
 	ListHistory() ([]history.Entry, error)
 	// DeleteHistory removes one retained event.
 	DeleteHistory(id int64) error
-	// Merge atomically adds non-empty patterns whose commands are not present.
-	Merge(patterns []pattern.Pattern) (ImportResult, error)
+	// Merge atomically adds new commands and optionally replaces metadata for matches.
+	Merge(patterns []pattern.Pattern, replace bool) (ImportResult, error)
 	// Close releases any underlying resources.
 	Close() error
 }
