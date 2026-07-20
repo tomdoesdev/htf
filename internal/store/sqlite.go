@@ -10,8 +10,8 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
-	"htf/internal/history"
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 // Schema migrations run in order, tracked via PRAGMA user_version. Old

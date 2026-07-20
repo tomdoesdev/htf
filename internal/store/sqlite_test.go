@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"htf/internal/history"
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 func testStore(t *testing.T) *SQLite {

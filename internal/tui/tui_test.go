@@ -9,9 +9,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	commandhistory "htf/internal/history"
-	"htf/internal/pattern"
-	"htf/internal/store"
+	commandhistory "github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/store"
 )
 
 func testApp(t *testing.T, seed ...pattern.Pattern) App {

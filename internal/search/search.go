@@ -10,7 +10,7 @@ import (
 
 	"github.com/sahilm/fuzzy"
 
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 // Match is a ranked pattern and the command byte offsets to highlight.

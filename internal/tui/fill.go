@@ -7,8 +7,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"htf/internal/history"
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 // fillModel prompts for a pattern's {{placeholders}} and returns the rendered

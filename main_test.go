@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"htf/internal/store"
+	"github.com/tomdoesdev/htf/internal/store"
 )
 
 func runCLI(t *testing.T, path, stdin string, args ...string) (string, error) {

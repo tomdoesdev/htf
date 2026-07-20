@@ -16,9 +16,9 @@ import (
 	"github.com/charmbracelet/bubbles/help"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"htf/internal/history"
-	"htf/internal/pattern"
-	"htf/internal/store"
+	"github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/store"
 )
 
 // Screen identifies which sub-model is active.

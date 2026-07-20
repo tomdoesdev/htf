@@ -1,4 +1,4 @@
-module htf
+module github.com/tomdoesdev/htf
 
 go 1.22
 

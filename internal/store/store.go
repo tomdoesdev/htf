@@ -4,8 +4,8 @@ package store
 import (
 	"errors"
 
-	"htf/internal/history"
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 // ErrNotFound is returned when an operation references a pattern ID

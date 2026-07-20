@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 const RetentionLimit = 1000

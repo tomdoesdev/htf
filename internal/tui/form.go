@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 const (

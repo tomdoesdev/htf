@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 func TestSingleCapturesResolvedDefaultsAndClones(t *testing.T) {

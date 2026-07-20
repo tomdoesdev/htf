@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"htf/internal/pattern"
+	"github.com/tomdoesdev/htf/internal/pattern"
 )
 
 func patterns() []pattern.Pattern {

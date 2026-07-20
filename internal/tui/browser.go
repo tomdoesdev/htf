@@ -8,8 +8,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"htf/internal/pattern"
-	patternsearch "htf/internal/search"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	patternsearch "github.com/tomdoesdev/htf/internal/search"
 )
 
 // result pairs a pattern with byte offsets used to highlight command matches.

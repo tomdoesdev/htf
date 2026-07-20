@@ -14,10 +14,10 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"htf/internal/pattern"
-	patternsearch "htf/internal/search"
-	"htf/internal/store"
-	"htf/internal/tui"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	patternsearch "github.com/tomdoesdev/htf/internal/search"
+	"github.com/tomdoesdev/htf/internal/store"
+	"github.com/tomdoesdev/htf/internal/tui"
 )
 
 func main() {

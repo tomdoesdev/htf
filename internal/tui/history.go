@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	commandhistory "htf/internal/history"
-	"htf/internal/pattern"
-	patternsearch "htf/internal/search"
+	commandhistory "github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	patternsearch "github.com/tomdoesdev/htf/internal/search"
 )
 
 type historyResult struct {

@@ -6,6 +6,12 @@ describe them, then complete them in a TUI when you inevitably forget.
 ## Install
 
 ```sh
+go install github.com/tomdoesdev/htf@latest
+```
+
+Or build the current checkout:
+
+```sh
 make build        # go build -o ./bin/htf .
 mv ./bin/htf ~/bin/     # or wherever
 ```
