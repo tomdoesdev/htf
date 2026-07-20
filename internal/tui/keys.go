@@ -21,6 +21,7 @@ type viewKeyMap struct {
 	Edit      key.Binding
 	Delete    key.Binding
 	History   key.Binding
+	ShowAll   key.Binding
 	Clear     key.Binding
 	Quit      key.Binding
 }
@@ -70,6 +71,10 @@ var viewKeys = viewKeyMap{
 		key.WithKeys("ctrl+h"),
 		key.WithHelp("ctrl+h", "history"),
 	),
+	ShowAll: key.NewBinding(
+		key.WithKeys("ctrl+g"),
+		key.WithHelp("ctrl+g", "show less relevant"),
+	),
 	Clear: key.NewBinding(
 		key.WithKeys("esc"),
 		key.WithHelp("esc", "clear/quit"),
@@ -81,14 +86,14 @@ var viewKeys = viewKeyMap{
 }
 
 func (k viewKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Add, k.CycleNext, k.Buffer, k.Echo, k.Copy}
+	return []key.Binding{k.Add, k.ShowAll, k.CycleNext, k.Buffer, k.Echo, k.Copy}
 }
 
 func (k viewKeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.CycleNext, k.CyclePrev, k.Buffer},
 		{k.Echo, k.Copy},
-		{k.History, k.Add, k.Edit, k.Delete},
+		{k.History, k.ShowAll, k.Add, k.Edit, k.Delete},
 		{k.Clear, k.Quit},
 	}
 }

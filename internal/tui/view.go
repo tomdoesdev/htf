@@ -237,6 +237,11 @@ func (m viewModel) update(msg tea.Msg) (viewModel, tea.Cmd) {
 	}
 
 	switch {
+	case key.Matches(keyMsg, viewKeys.ShowAll):
+		m.showAll = !m.showAll
+		m.refilter()
+		return m, nil
+
 	case key.Matches(keyMsg, viewKeys.CycleNext):
 		m.cycleCursor(1)
 		return m, nil
@@ -279,7 +284,7 @@ func (m viewModel) view() string {
 	var b strings.Builder
 	b.WriteString(visibleText(m.search.View()))
 	b.WriteString("\n")
-	if m.accepted == nil || m.segmentOpen {
+	if (m.accepted == nil || m.segmentOpen) && m.searching() {
 		b.WriteString("\n")
 		b.WriteString(styleFieldLabel.Render("completions"))
 		b.WriteString("\n")
@@ -339,8 +344,8 @@ func visibleText(text string) string {
 	return b.String()
 }
 
-func renderMeta(p pattern.Pattern) string {
-	parts := make([]string, 0, 2)
+func renderMeta(p pattern.Pattern, score int) string {
+	parts := []string{styleDim.Render(fmt.Sprintf("score %d", score))}
 	if p.Description != "" {
 		parts = append(parts, styleDim.Render(truncate(visibleText(p.Description), 70)))
 	}
@@ -350,9 +355,6 @@ func renderMeta(p pattern.Pattern) string {
 			tags[i] = "#" + visibleText(t)
 		}
 		parts = append(parts, styleTag.Render(strings.Join(tags, " ")))
-	}
-	if len(parts) == 0 {
-		return styleDim.Render("—")
 	}
 	return strings.Join(parts, styleDim.Render(" · "))
 }

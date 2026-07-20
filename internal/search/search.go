@@ -15,10 +15,11 @@ const (
 	descriptionFieldBonus = 0
 )
 
-// Match is a ranked pattern and the command byte offsets to highlight.
+// Match is a ranked pattern with its score and command highlight offsets.
 type Match struct {
 	Pattern        pattern.Pattern
 	CommandMatches []int
+	Score          int
 }
 
 type candidate struct {
@@ -50,7 +51,7 @@ func Rank(query string, patterns []pattern.Pattern) []Match {
 			continue
 		}
 		candidates = append(candidates, candidate{
-			match:    Match{Pattern: p, CommandMatches: offsets},
+			match:    Match{Pattern: p, CommandMatches: offsets, Score: score},
 			coverage: coverage,
 			exact:    strings.EqualFold(p.Command, normalizedQuery),
 			score:    score,

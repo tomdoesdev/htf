@@ -26,6 +26,15 @@ func TestRankExactAndFuzzy(t *testing.T) {
 	}
 }
 
+func TestRankReturnsMatchScore(t *testing.T) {
+	ps := patterns()
+	got := Rank("gitlog", ps)
+	_, want, _ := rankPattern([]string{"gitlog"}, "gitlog", ps[0])
+	if len(got) == 0 || got[0].Score != want || got[0].Score == 0 {
+		t.Fatalf("match score = %+v, want %d", got, want)
+	}
+}
+
 func TestRankExactCommandBeforeLongerMatch(t *testing.T) {
 	ps := []pattern.Pattern{
 		{ID: 2, Command: "git log --oneline"},

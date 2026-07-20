@@ -79,8 +79,10 @@ abbreviations such as `gitlog`. Command text is preferred over tags and
 descriptions, while partial metadata matches remain available. The CLI and TUI
 use the same ranker.
 
-When the command bar is empty, the completion list shows recently used saved
-patterns first.
+Completions appear after you start typing in a command segment. The list uses
+the full terminal width and all remaining terminal height. Matches scoring 100
+or higher are shown by default. If none reach 100, the best matches within 10
+points of the highest score are shown. Press `ctrl+g` to toggle everything else.
 
 Type `|` in the command buffer to start another pipeline stage. Suggestions
 reset and filter only against the text after the latest delimiter; `enter` adds
@@ -95,6 +97,7 @@ the highlighted pattern to that stage.
 | ctrl+s         | print the command buffer to stdout and exit     |
 | ctrl+y         | copy the command to clipboard and exit         |
 | ctrl+h         | open command history                           |
+| ctrl+g         | toggle less relevant suggestions               |
 | ctrl+a         | add screen                                    |
 | ctrl+e         | edit selected pattern                         |
 | ctrl+x         | delete selected (asks y/n)                    |

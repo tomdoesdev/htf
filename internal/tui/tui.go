@@ -10,7 +10,7 @@ package tui
 
 import (
 	"fmt"
-	"os"
+	"io"
 
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/help"
@@ -111,6 +111,7 @@ type App struct {
 	// Selected holds the command completed by a TUI flow; main() prints it to
 	// stdout after the program exits so terminal rendering cannot contaminate it.
 	Selected string
+	copied   bool
 }
 
 // New builds the root model around a store.
@@ -281,6 +282,7 @@ func (a App) handleCopyResult(msg copyResultMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	if msg.quit {
+		a.copied = true
 		return a, tea.Quit
 	}
 	if a.screen == ScreenHistory {
@@ -371,13 +373,14 @@ func (a *App) layout() {
 	innerW := max(1, a.width-frameW)
 	innerH := max(1, a.height-frameH)
 
-	// Chrome inside the view screen: title(2) + search(1) + blank(1)
-	// + count line(2) + help(1).
-	listHeight := max(1, innerH-7)
-	a.view.setSize(innerW, listHeight)
+	// The completion pane gets every line not used by title, search, labels,
+	// count, and help. History has two fewer lines of surrounding chrome.
+	completionHeight := max(1, innerH-9)
+	historyHeight := max(1, innerH-7)
+	a.view.setSize(innerW, completionHeight)
 	a.form.setSize(innerW)
 	a.fill.setSize(innerW)
-	a.history.setSize(innerW, listHeight)
+	a.history.setSize(innerW, historyHeight)
 	a.help.Width = innerW
 }
 
@@ -421,10 +424,10 @@ func (a App) View() string {
 }
 
 // Run starts the TUI and returns the command the user selected, if any.
-func Run(s store.Store) (string, error) {
+func Run(s store.Store, stderr io.Writer) (string, error) {
 	// Render on stderr so stdout stays clean for the selected command
 	// (enables `eval "$(htf)"` and piping into pbcopy/xclip).
-	p := tea.NewProgram(New(s), tea.WithAltScreen(), tea.WithOutput(os.Stderr))
+	p := tea.NewProgram(New(s), tea.WithAltScreen(), tea.WithOutput(stderr))
 	final, err := p.Run()
 	if err != nil {
 		return "", err
@@ -432,6 +435,11 @@ func Run(s store.Store) (string, error) {
 	app, ok := final.(App)
 	if !ok {
 		return "", nil
+	}
+	if app.copied {
+		if _, err := fmt.Fprintln(stderr, "Command copied to clipboard."); err != nil {
+			return "", fmt.Errorf("write copy confirmation: %w", err)
+		}
 	}
 	return app.Selected, nil
 }
