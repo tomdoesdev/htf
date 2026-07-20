@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	commandhistory "htf/internal/history"
-	"htf/internal/pattern"
-	patternsearch "htf/internal/search"
+	commandhistory "github.com/tomdoesdev/htf/internal/history"
+	"github.com/tomdoesdev/htf/internal/pattern"
+	patternsearch "github.com/tomdoesdev/htf/internal/search"
 )
 
 type historyResult struct {
@@ -205,8 +205,10 @@ func renderHistoryMeta(entry commandhistory.Entry) string {
 	if entry.Action == commandhistory.ActionClipboard {
 		action = "clipboard"
 	}
-	source := "single pattern"
-	if entry.Kind == commandhistory.KindPipeline {
+	source := "saved pattern"
+	if entry.Kind == commandhistory.KindAdHoc {
+		source = "typed command"
+	} else if entry.Kind == commandhistory.KindPipeline {
 		source = fmt.Sprintf("%d-stage pipeline", len(entry.Stages))
 	}
 	return styleDim.Render(entry.CreatedAt.Local().Format("2006-01-02 15:04:05") + " · " + action + " · " + source)

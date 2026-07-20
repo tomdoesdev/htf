@@ -30,4 +30,7 @@ func TestValidateRejectsInvalidPatterns(t *testing.T) {
 	if err := (Pattern{Command: "echo\x00secret"}).Validate(); !errors.Is(err, ErrInvalidText) {
 		t.Fatalf("NUL command error = %v", err)
 	}
+	if err := (Pattern{Command: "echo ok", Tags: []string{"prod,critical"}}).Validate(); !errors.Is(err, ErrInvalidTag) {
+		t.Fatalf("comma tag error = %v", err)
+	}
 }

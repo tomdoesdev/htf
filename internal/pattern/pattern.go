@@ -13,6 +13,8 @@ var (
 	ErrEmptyCommand = errors.New("command cannot be empty")
 	// ErrInvalidText is returned when persisted text is not valid UTF-8 or contains NUL.
 	ErrInvalidText = errors.New("pattern text must be valid UTF-8 without NUL bytes")
+	// ErrInvalidTag is returned when a tag cannot round-trip through storage.
+	ErrInvalidTag = errors.New("tags cannot contain commas")
 )
 
 // Pattern is a single saved command-line pattern.
@@ -69,6 +71,11 @@ func (p Pattern) Validate() error {
 			return ErrInvalidText
 		}
 	}
+	for _, tag := range p.Tags {
+		if strings.ContainsRune(tag, ',') {
+			return ErrInvalidTag
+		}
+	}
 	return nil
 }
 
@@ -76,21 +83,4 @@ func (p Pattern) Validate() error {
 // for storage or for pre-filling an edit form.
 func (p Pattern) TagString() string {
 	return strings.Join(p.Tags, ", ")
-}
-
-// SearchText is the haystack used for fuzzy matching. The command comes
-// first so that matched-character indexes below len(Command) can be
-// mapped back onto the command for highlighting.
-func (p Pattern) SearchText() string {
-	var b strings.Builder
-	b.WriteString(p.Command)
-	if p.Description != "" {
-		b.WriteString(" ")
-		b.WriteString(p.Description)
-	}
-	if len(p.Tags) > 0 {
-		b.WriteString(" ")
-		b.WriteString(strings.Join(p.Tags, " "))
-	}
-	return b.String()
 }

@@ -26,3 +26,20 @@ jobs:
       - run: make build
       - if: matrix.go-version == 'stable'
         run: make race
+
+  platforms:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      CGO_ENABLED: 1
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: go.sum
+      - run: go test ./...
+      - run: go build .
