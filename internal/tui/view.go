@@ -301,16 +301,6 @@ func (m viewModel) view() string {
 	return b.String()
 }
 
-func (m viewModel) acceptedSource() string {
-	if m.acceptedReturn == ScreenHistory {
-		return "loaded from history · esc returns to history"
-	}
-	if len(m.accepted.Stages) == 0 {
-		return "command buffer · esc restores input"
-	}
-	return "esc restores input"
-}
-
 // renderCommand renders a command, highlighting matched runes.
 func renderCommand(cmd string, matched map[int]struct{}, base lipgloss.Style) string {
 	if len(matched) == 0 {

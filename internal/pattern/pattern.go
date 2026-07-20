@@ -13,6 +13,8 @@ var (
 	ErrEmptyCommand = errors.New("command cannot be empty")
 	// ErrInvalidText is returned when persisted text is not valid UTF-8 or contains NUL.
 	ErrInvalidText = errors.New("pattern text must be valid UTF-8 without NUL bytes")
+	// ErrInvalidTag is returned when a tag cannot round-trip through storage.
+	ErrInvalidTag = errors.New("tags cannot contain commas")
 )
 
 // Pattern is a single saved command-line pattern.
@@ -67,6 +69,11 @@ func (p Pattern) Validate() error {
 	for _, text := range texts {
 		if !utf8.ValidString(text) || strings.ContainsRune(text, '\x00') {
 			return ErrInvalidText
+		}
+	}
+	for _, tag := range p.Tags {
+		if strings.ContainsRune(tag, ',') {
+			return ErrInvalidTag
 		}
 	}
 	return nil
