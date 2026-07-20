@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/tomdoesdev/htf/internal/pattern"
@@ -16,10 +17,12 @@ import (
 type result struct {
 	pattern pattern.Pattern
 	matched map[int]struct{}
+	score   int
 }
 
 const itemHeight = 2 // lines per rendered pattern
-const maxSuggestions = 5
+const relevantSuggestionScore = 100
+const fallbackSuggestionScoreRange = 10
 
 // patternBrowserModel owns completion ranking, cursor, and scrolling behavior.
 // Completion actions remain in the home view model.
@@ -31,6 +34,8 @@ type patternBrowserModel struct {
 	offset  int
 	width   int
 	height  int // lines available for the results list
+	showAll bool
+	hidden  int
 	// queryStart tracks the segment after the latest pipe so a new stage resets
 	// selection instead of inheriting the previous stage's cursor.
 	queryStart int
@@ -67,14 +72,50 @@ func (m *patternBrowserModel) refilter() {
 	}
 	query := strings.TrimSpace(value[queryStart:])
 	m.results = m.results[:0]
-	for _, match := range patternsearch.Rank(query, m.all) {
+	m.hidden = 0
+	if query == "" {
+		m.clampCursor()
+		return
+	}
+	matches := patternsearch.Rank(query, m.all)
+	cutoff := suggestionCutoff(matches)
+	for _, match := range matches {
+		if match.Score < cutoff {
+			m.hidden++
+			if !m.showAll {
+				continue
+			}
+		}
 		matched := make(map[int]struct{}, len(match.CommandMatches))
 		for _, index := range match.CommandMatches {
 			matched[index] = struct{}{}
 		}
-		m.results = append(m.results, result{pattern: match.Pattern, matched: matched})
+		m.results = append(m.results, result{pattern: match.Pattern, matched: matched, score: match.Score})
 	}
 	m.clampCursor()
+}
+
+// suggestionCutoff prefers independently relevant matches, then falls back
+// to the tight score cluster around the best available match.
+func suggestionCutoff(matches []patternsearch.Match) int {
+	if len(matches) == 0 {
+		return relevantSuggestionScore
+	}
+	highest := matches[0].Score
+	for _, match := range matches[1:] {
+		highest = max(highest, match.Score)
+	}
+	if highest >= relevantSuggestionScore {
+		return relevantSuggestionScore
+	}
+	return highest - fallbackSuggestionScoreRange
+}
+
+// searching reports whether the user has started typing in the current
+// command segment. Empty segments deliberately keep completion UI dormant.
+func (m patternBrowserModel) searching() bool {
+	value := m.search.Value()
+	return strings.TrimSpace(value[strings.LastIndex(value, "|")+1:]) != ""
 }
 
 func (m *patternBrowserModel) moveCursor(delta int) {
@@ -117,10 +158,9 @@ func (m *patternBrowserModel) scrollIntoView() {
 	}
 }
 
-// visibleSuggestions caps the completion surface so the command bar remains
-// primary while still adapting to short terminals.
+// visibleSuggestions uses every complete row available in the terminal.
 func (m patternBrowserModel) visibleSuggestions() int {
-	return min(maxSuggestions, max(1, m.height/itemHeight))
+	return max(1, m.height/itemHeight)
 }
 
 func (m *patternBrowserModel) current() (pattern.Pattern, bool) {
@@ -149,7 +189,7 @@ func (m *patternBrowserModel) updateSearch(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// suggestionsView renders the compact completion list below the command bar.
+// suggestionsView renders completions in a pane sized to all remaining space.
 func (m patternBrowserModel) suggestionsView(emptyMessage string) string {
 	var b strings.Builder
 	if len(m.results) == 0 {
@@ -174,12 +214,15 @@ func (m patternBrowserModel) suggestionsView(emptyMessage string) string {
 			b.WriteString(marker)
 			b.WriteString(ansi.Truncate(renderCommand(res.pattern.Command, res.matched, cmdStyle), max(1, m.width-2), "…"))
 			b.WriteString("\n  ")
-			b.WriteString(ansi.Truncate(renderMeta(res.pattern), max(1, m.width-2), "…"))
+			b.WriteString(ansi.Truncate(renderMeta(res.pattern, res.score), max(1, m.width-2), "…"))
 			b.WriteString("\n")
 		}
 	}
 
-	b.WriteString("\n")
+	pane := lipgloss.NewStyle().Width(max(1, m.width)).Height(max(1, m.height)).Render(strings.TrimSuffix(b.String(), "\n"))
+	b.Reset()
+	b.WriteString(pane)
+	b.WriteString("\n\n")
 	b.WriteString(styleDim.Render(fmt.Sprintf("%d/%d completions", len(m.results), len(m.all))))
 	b.WriteString("\n")
 	return b.String()

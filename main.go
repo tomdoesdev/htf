@@ -160,7 +160,7 @@ func (a application) runTUI(_ context.Context, _ *cli.Command) error {
 	}
 	defer s.Close()
 
-	selected, err := tui.Run(s)
+	selected, err := tui.Run(s, a.stderr)
 	if err != nil {
 		return err
 	}

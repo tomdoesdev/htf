@@ -8,9 +8,11 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	commandhistory "github.com/tomdoesdev/htf/internal/history"
 	"github.com/tomdoesdev/htf/internal/pattern"
+	patternsearch "github.com/tomdoesdev/htf/internal/search"
 	"github.com/tomdoesdev/htf/internal/store"
 )
 
@@ -106,8 +108,8 @@ func seedPatterns() []pattern.Pattern {
 func TestFuzzySearchFiltersResults(t *testing.T) {
 	app := testApp(t, seedPatterns()...)
 
-	if got := len(app.view.results); got != 3 {
-		t.Fatalf("expected 3 results initially, got %d", got)
+	if got := len(app.view.results); got != 0 || strings.Contains(app.View(), "completions") {
+		t.Fatalf("suggestions visible before searching: results=%d view=%q", got, app.View())
 	}
 
 	app = keys(t, app, "gitlog")
@@ -116,6 +118,37 @@ func TestFuzzySearchFiltersResults(t *testing.T) {
 	}
 	if cmd := app.view.results[0].pattern.Command; !strings.Contains(cmd, "git log") {
 		t.Errorf("wrong match: %q", cmd)
+	}
+}
+
+func TestLowScoreSuggestionsFallBackToBestScoreCluster(t *testing.T) {
+	matches := []patternsearch.Match{
+		{Score: 98},
+		{Score: 95},
+		{Score: 92},
+		{Score: 80},
+	}
+	if got, want := suggestionCutoff(matches), 88; got != want {
+		t.Fatalf("fallback cutoff = %d, want %d", got, want)
+	}
+	matches = append(matches, patternsearch.Match{Score: 100})
+	if got := suggestionCutoff(matches); got != relevantSuggestionScore {
+		t.Fatalf("relevant cutoff = %d, want %d", got, relevantSuggestionScore)
+	}
+
+	app := testApp(t, pattern.Pattern{Command: "git status"})
+	app = keys(t, app, "g")
+	if len(app.view.results) != 1 || app.view.results[0].score >= relevantSuggestionScore {
+		t.Fatalf("best low-score suggestion was not shown: %+v", app.view.results)
+	}
+
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlG})
+	if !app.view.showAll {
+		t.Fatal("show-all toggle was not enabled")
+	}
+	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlG})
+	if app.view.showAll {
+		t.Fatal("second toggle did not restore adaptive filtering")
 	}
 }
 
@@ -209,6 +242,7 @@ func TestFormValidationClearsWhenInputIsCorrected(t *testing.T) {
 func TestEditFlow(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "ls -la", Description: "list", Tags: []string{"ls"}})
 
+	app = keys(t, app, "ls -la")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlE})
 	if app.screen != ScreenEdit {
 		t.Fatalf("expected edit screen, got %v", app.screen)
@@ -234,6 +268,7 @@ func TestEditFlow(t *testing.T) {
 func TestDeleteRequiresConfirmation(t *testing.T) {
 	app := testApp(t, seedPatterns()...)
 
+	app = keys(t, app, "kubectl")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
 	if !app.view.confirmDelete {
 		t.Fatalf("expected confirm state")
@@ -267,8 +302,8 @@ func TestEscClearsThenQuits(t *testing.T) {
 	if app.view.search.Value() != "" {
 		t.Fatalf("esc should clear query")
 	}
-	if len(app.view.results) != 3 {
-		t.Fatalf("expected full list after clear")
+	if len(app.view.results) != 0 || strings.Contains(app.View(), "completions") {
+		t.Fatalf("suggestions should close after clearing the segment")
 	}
 
 	// Second esc quits directly.
@@ -288,6 +323,7 @@ func TestHelpIsContextAware(t *testing.T) {
 		t.Errorf("view help missing add binding")
 	}
 
+	app = keys(t, app, "kubectl")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlX})
 	if v := app.View(); !strings.Contains(v, "confirm delete") {
 		t.Errorf("confirm help not shown")
@@ -307,6 +343,7 @@ func TestFillFlow(t *testing.T) {
 	})
 
 	// Enter on a templated pattern opens the fill screen, not quit.
+	app = keys(t, app, "pod logs")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if app.screen != ScreenFill {
 		t.Fatalf("expected fill screen, got %v", app.screen)
@@ -341,6 +378,7 @@ func TestEnvironmentTemplateWithoutFieldsSelectsRenderedCommand(t *testing.T) {
 	t.Setenv("HTF_TEST_USER", "alice")
 	app := testApp(t, pattern.Pattern{Command: `echo {{.env("HTF_TEST_USER")}}`})
 
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 
 	if app.screen != ScreenView {
@@ -359,6 +397,7 @@ func TestFillFlowExpandsEnvironmentAlongsideFields(t *testing.T) {
 	t.Setenv("HTF_TEST_USER", "alice")
 	app := testApp(t, pattern.Pattern{Command: `ssh {{.env("HTF_TEST_USER")}}@{{server}}`})
 
+	app = keys(t, app, "ssh")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if len(app.fill.inputs) != 1 || app.fill.phs[0].Name != "server" {
 		t.Fatalf("fill fields = %+v, want only server", app.fill.phs)
@@ -378,6 +417,7 @@ func TestFillFlowShowsEnvironmentValueAsFieldDefault(t *testing.T) {
 		Command: `ssh {{username:.env("HTF_TEST_USER")}}@{{server:localhost}}`,
 	})
 
+	app = keys(t, app, "ssh")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if len(app.fill.inputs) != 2 {
 		t.Fatalf("expected username and server fields, got %d", len(app.fill.inputs))
@@ -407,6 +447,7 @@ func TestFillCopyCopiesRenderedCommandAndQuitsWithoutSelecting(t *testing.T) {
 		return nil
 	}
 
+	app = keys(t, app, "pod logs")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if view := app.View(); !strings.Contains(view, "ctrl+y") || !strings.Contains(view, "copy and exit") {
 		t.Errorf("fill help missing copy-and-exit binding")
@@ -437,6 +478,7 @@ func TestFillCopyCopiesRenderedCommandAndQuitsWithoutSelecting(t *testing.T) {
 func TestFillCopyFailureStaysOpen(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "echo {{message}}"})
 	app.writeClipboard = func(string) error { return fmt.Errorf("clipboard unavailable") }
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
@@ -520,6 +562,7 @@ func TestControlCharactersStayOnOneRenderedLine(t *testing.T) {
 		t.Fatalf("rendered command contains layout-breaking control characters: %q", rendered)
 	}
 	app := testApp(t, pattern.Pattern{Command: "echo\nnext\tvalue"})
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if got := app.view.search.Value(); got != "echo↵next⇥value" {
 		t.Fatalf("completion did not render control characters visibly: %q", got)
@@ -567,12 +610,17 @@ func TestTabCyclesThenEnterBuffersAndEscRestoresIntent(t *testing.T) {
 }
 
 func TestTabCyclesAndWrapsRecentCompletions(t *testing.T) {
-	app := testApp(t, seedPatterns()...)
-	if got := app.view.visibleSuggestions(); got != maxSuggestions {
-		t.Fatalf("visible suggestions = %d, want %d", got, maxSuggestions)
+	app := testApp(t,
+		pattern.Pattern{Command: "echo first"},
+		pattern.Pattern{Command: "echo second"},
+		pattern.Pattern{Command: "echo third"},
+	)
+	app = keys(t, app, "echo")
+	if got, want := app.view.visibleSuggestions(), app.view.height/itemHeight; got != want {
+		t.Fatalf("visible suggestions = %d, want %d", got, want)
 	}
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyTab})
-	if app.view.cursor != 1 || app.view.search.Value() != "" {
+	if app.view.cursor != 1 || app.view.search.Value() != "echo" {
 		t.Fatalf("Tab cycle: cursor=%d input=%q", app.view.cursor, app.view.search.Value())
 	}
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyShiftTab})
@@ -626,15 +674,25 @@ func TestPipelineDelimiterResetsAndFiltersCurrentSegment(t *testing.T) {
 	}
 }
 
-func TestCompletionListIsCappedAtFive(t *testing.T) {
-	patterns := make([]pattern.Pattern, 7)
+func TestCompletionListUsesRemainingTerminalSpace(t *testing.T) {
+	patterns := make([]pattern.Pattern, 20)
 	for i := range patterns {
 		patterns[i] = pattern.Pattern{Command: fmt.Sprintf("echo item-%d", i)}
 	}
 	app := testApp(t, patterns...)
+	app = keys(t, app, "echo")
 	view := app.View()
-	if !strings.Contains(view, "echo item-6") || strings.Contains(view, "echo item-1") {
-		t.Fatalf("completion list did not show only the five newest items: %q", view)
+	if !strings.Contains(view, fmt.Sprintf("score %d", app.view.results[0].score)) {
+		t.Fatalf("completion list omitted match score: %q", view)
+	}
+	if !strings.Contains(view, "echo item-19") || !strings.Contains(view, "echo item-6") || strings.Contains(view, "echo item-5") {
+		t.Fatalf("completion list did not use the available height: %q", view)
+	}
+	if width := lipgloss.Width(view); width != 100 {
+		t.Fatalf("completion list width = %d, want terminal width 100", width)
+	}
+	if height := lipgloss.Height(view); height != 40 {
+		t.Fatalf("completion view height = %d, want terminal height 40", height)
 	}
 }
 
@@ -654,6 +712,7 @@ func TestRawCommandAndBufferedEditHistory(t *testing.T) {
 	app = testApp(t, pattern.Pattern{Command: "echo saved"})
 	tracking := &touchTrackingStore{Store: app.store}
 	app.store = tracking
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = keys(t, app, " --verbose")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
@@ -677,10 +736,11 @@ func TestCompletedCopyExitsWithoutTouchingUsage(t *testing.T) {
 	app.store = tracking
 	var copied string
 	app.writeClipboard = func(command string) error { copied = command; return nil }
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
-	if copied != "echo copied" || len(tracking.touched) != 0 {
-		t.Fatalf("copy result: copied=%q touches=%v", copied, tracking.touched)
+	if copied != "echo copied" || len(tracking.touched) != 0 || !app.copied {
+		t.Fatalf("copy result: copied=%q touches=%v confirmation=%v", copied, tracking.touched, app.copied)
 	}
 }
 
@@ -703,6 +763,7 @@ func appendHistory(t *testing.T, app App, entry commandhistory.Entry) {
 
 func TestCommandCompletionsRecordStdoutAndClipboardHistory(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "echo hello"})
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
 	entries, err := app.store.ListHistory()
@@ -715,6 +776,7 @@ func TestCommandCompletionsRecordStdoutAndClipboardHistory(t *testing.T) {
 
 	app = testApp(t, pattern.Pattern{Command: "echo copied"})
 	app.writeClipboard = func(string) error { return nil }
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
 	entries, err = app.store.ListHistory()
@@ -724,6 +786,7 @@ func TestCommandCompletionsRecordStdoutAndClipboardHistory(t *testing.T) {
 
 	app = testApp(t, pattern.Pattern{Command: "echo failed"})
 	app.writeClipboard = func(string) error { return fmt.Errorf("unavailable") }
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
 	entries, err = app.store.ListHistory()
@@ -862,6 +925,7 @@ func (s failingHistoryStore) AppendHistory(commandhistory.Entry) error {
 func TestHistoryPersistenceFailureDoesNotBlockCompletion(t *testing.T) {
 	app := testApp(t, pattern.Pattern{Command: "echo output"})
 	app.store = failingHistoryStore{Store: app.store}
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
 	if app.Selected != "echo output" {
@@ -872,6 +936,7 @@ func TestHistoryPersistenceFailureDoesNotBlockCompletion(t *testing.T) {
 	app.store = failingHistoryStore{Store: app.store}
 	var copied string
 	app.writeClipboard = func(command string) error { copied = command; return nil }
+	app = keys(t, app, "echo")
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	app = drain(t, app, tea.KeyMsg{Type: tea.KeyCtrlY})
 	if copied != "echo copy" || app.err != nil {
