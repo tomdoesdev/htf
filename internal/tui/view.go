@@ -285,8 +285,7 @@ func (m viewModel) view() string {
 		b.WriteString("\n")
 		b.WriteString(m.suggestionsView("no saved patterns — press ctrl+a to add one"))
 	} else {
-		b.WriteString(styleDim.Render(m.acceptedSource()))
-		b.WriteString("\n\n")
+		b.WriteString("\n")
 	}
 	switch {
 	case m.confirmDelete:
@@ -309,7 +308,7 @@ func (m viewModel) acceptedSource() string {
 	if len(m.accepted.Stages) == 0 {
 		return "command buffer · esc restores input"
 	}
-	return "buffered from " + truncate(visibleText(m.accepted.Stages[0].Pattern.Command), 60) + " · esc restores input"
+	return "esc restores input"
 }
 
 // renderCommand renders a command, highlighting matched runes.
