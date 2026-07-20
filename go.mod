@@ -9,7 +9,6 @@ require (
 	github.com/charmbracelet/lipgloss v1.0.0
 	github.com/charmbracelet/x/ansi v0.8.0
 	github.com/mattn/go-sqlite3 v1.14.24
-	github.com/sahilm/fuzzy v0.1.1
 	github.com/urfave/cli/v3 v3.9.1
 	golang.org/x/sys v0.30.0
 )

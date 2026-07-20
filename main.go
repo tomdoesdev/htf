@@ -115,7 +115,7 @@ func (a application) command() *cli.Command {
 				Name:      "search",
 				Usage:     "non-interactive search; prints matching commands to stdout",
 				ArgsUsage: "<query>",
-				Description: "Ranks exact words and phrases before fuzzy abbreviations.\n" +
+				Description: "Ranks command-aware fuzzy matches first, with partial metadata matching.\n" +
 					`   Composable: htf search "extract tarball" -n 1`,
 				Flags: []cli.Flag{
 					&cli.IntFlag{

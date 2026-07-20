@@ -55,7 +55,7 @@ variables expand to an empty string.
 ### Other subcommands
 
 ```sh
-htf search "extract tarball" -n 1    # exact words first, fuzzy abbreviations too
+htf search "extract tarball" -n 1    # command-aware fuzzy and metadata search
 htf list                             # TSV dump: id, command, tags, description
 htf show 12                          # print one pattern by ID
 htf edit 12 -d "updated description" # change only the supplied fields
@@ -74,8 +74,10 @@ htf
 Opens with an editable command bar. Type a command directly, or describe what
 you need and use `tab`/`shift+tab` to cycle saved patterns. Press `enter` to add
 the highlighted pattern to the editable command buffer. Exact commands,
-phrases, and word-prefix matches rank first, with fuzzy matching for useful
-abbreviations such as `gitlog`. The CLI and TUI use the same ranker.
+terms rank by coverage, then by command-aware fuzzy quality, with useful
+abbreviations such as `gitlog`. Command text is preferred over tags and
+descriptions, while partial metadata matches remain available. The CLI and TUI
+use the same ranker.
 
 When the command bar is empty, the completion list shows recently used saved
 patterns first.

@@ -84,20 +84,3 @@ func (p Pattern) Validate() error {
 func (p Pattern) TagString() string {
 	return strings.Join(p.Tags, ", ")
 }
-
-// SearchText is the haystack used for fuzzy matching. The command comes
-// first so that matched-character indexes below len(Command) can be
-// mapped back onto the command for highlighting.
-func (p Pattern) SearchText() string {
-	var b strings.Builder
-	b.WriteString(p.Command)
-	if p.Description != "" {
-		b.WriteString(" ")
-		b.WriteString(p.Description)
-	}
-	if len(p.Tags) > 0 {
-		b.WriteString(" ")
-		b.WriteString(strings.Join(p.Tags, " "))
-	}
-	return b.String()
-}

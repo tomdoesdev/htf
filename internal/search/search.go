@@ -1,16 +1,18 @@
-// Package search ranks patterns entirely in memory. It combines predictable
-// exact and word-prefix matches with fuzzy abbreviation matching.
+// Package search ranks patterns entirely in memory with command-aware fuzzy
+// matching and lower-weight metadata matches.
 package search
 
 import (
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"github.com/sahilm/fuzzy"
 
 	"github.com/tomdoesdev/htf/internal/pattern"
+)
+
+const (
+	commandFieldBonus     = 16
+	tagFieldBonus         = 8
+	descriptionFieldBonus = 0
 )
 
 // Match is a ranked pattern and the command byte offsets to highlight.
@@ -20,22 +22,19 @@ type Match struct {
 }
 
 type candidate struct {
-	match Match
-	tier  int
-	score int
-	order int
+	match    Match
+	coverage int
+	exact    bool
+	score    int
+	order    int
 }
 
-type patternSource []pattern.Pattern
-
-func (s patternSource) String(i int) string { return s[i].SearchText() }
-func (s patternSource) Len() int            { return len(s) }
-
-// Rank returns deterministic matches, using input order (normally recency) as
-// the final tie-breaker. An empty query returns every pattern unchanged.
+// Rank returns coverage-first deterministic matches, using input order
+// (normally recency) as the final tie-breaker. An empty query returns every
+// pattern unchanged.
 func Rank(query string, patterns []pattern.Pattern) []Match {
-	query = strings.TrimSpace(query)
-	if query == "" {
+	terms := strings.Fields(query)
+	if len(terms) == 0 {
 		out := make([]Match, len(patterns))
 		for i, p := range patterns {
 			out[i] = Match{Pattern: p}
@@ -43,37 +42,28 @@ func Rank(query string, patterns []pattern.Pattern) []Match {
 		return out
 	}
 
-	fuzzyMatches := fuzzy.FindFrom(query, patternSource(patterns))
-	fuzzyByIndex := make(map[int]fuzzy.Match, len(fuzzyMatches))
-	for _, match := range fuzzyMatches {
-		fuzzyByIndex[match.Index] = match
-	}
-
+	normalizedQuery := strings.Join(terms, " ")
 	candidates := make([]candidate, 0, len(patterns))
-	for i, p := range patterns {
-		tier, score, offsets, matched := classify(query, p)
-		fuzzyMatch, fuzzyOK := fuzzyByIndex[i]
-		if !matched && !fuzzyOK {
+	for order, p := range patterns {
+		coverage, score, offsets := rankPattern(terms, normalizedQuery, p)
+		if coverage == 0 {
 			continue
 		}
-		if !matched {
-			tier = 4
-			score = fuzzyMatch.Score
-			offsets = commandFuzzyOffsets(p.Command, fuzzyMatch.MatchedIndexes)
-		} else if fuzzyOK {
-			score += fuzzyMatch.Score
-		}
 		candidates = append(candidates, candidate{
-			match: Match{Pattern: p, CommandMatches: offsets},
-			tier:  tier,
-			score: score,
-			order: i,
+			match:    Match{Pattern: p, CommandMatches: offsets},
+			coverage: coverage,
+			exact:    strings.EqualFold(p.Command, normalizedQuery),
+			score:    score,
+			order:    order,
 		})
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].tier != candidates[j].tier {
-			return candidates[i].tier < candidates[j].tier
+		if candidates[i].coverage != candidates[j].coverage {
+			return candidates[i].coverage > candidates[j].coverage
+		}
+		if candidates[i].exact != candidates[j].exact {
+			return candidates[i].exact
 		}
 		if candidates[i].score != candidates[j].score {
 			return candidates[i].score > candidates[j].score
@@ -88,141 +78,56 @@ func Rank(query string, patterns []pattern.Pattern) []Match {
 	return out
 }
 
-// classify assigns the non-fuzzy ranking tiers and highlighting information.
-func classify(query string, p pattern.Pattern) (tier, score int, offsets []int, matched bool) {
-	if strings.EqualFold(p.Command, query) {
-		return 0, 1000, allRuneOffsets(p.Command), true
-	}
-	if start, end, ok := foldSubstring(p.Command, query); ok {
-		score := 500
-		if start == 0 {
-			score = 700
-		}
-		return 1, score, offsetsBetween(p.Command, start, end), true
-	}
+// rankPattern scores each term against each field. Field order deliberately
+// resolves equal adjusted scores in favor of commands, then tags, then the
+// description, while command offsets are retained even if metadata scores
+// the term more strongly.
+func rankPattern(terms []string, normalizedQuery string, p pattern.Pattern) (int, int, []int) {
+	coverage := 0
+	total := 0
+	var commandOffsets []int
 
-	tokens := strings.Fields(query)
-	if len(tokens) > 0 {
-		covered := true
-		weight := 0
-		var commandOffsets []int
-		for _, token := range tokens {
-			if offsets := wordPrefixOffsets(p.Command, token); offsets != nil {
-				weight += 30
-				commandOffsets = append(commandOffsets, offsets...)
-			} else if wordPrefixOffsets(strings.Join(p.Tags, " "), token) != nil {
-				weight += 20
-			} else if wordPrefixOffsets(p.Description, token) != nil {
-				weight += 10
-			} else {
-				covered = false
+	for _, term := range terms {
+		bestScore := 0
+		matched := false
+
+		if match := fuzzyMatch(term, p.Command); match.ok {
+			bestScore = match.score + commandFieldBonus
+			matched = true
+			commandOffsets = append(commandOffsets, match.offsets...)
+		}
+		for _, tag := range p.Tags {
+			if match := fuzzyMatch(term, tag); match.ok {
+				adjusted := match.score + tagFieldBonus
+				if !matched || adjusted > bestScore {
+					bestScore = adjusted
+					matched = true
+				}
 			}
 		}
-		if covered {
-			return 2, weight, uniqueSorted(commandOffsets), true
-		}
-	}
-
-	if _, _, ok := foldSubstring(strings.Join(p.Tags, " "), query); ok {
-		return 3, 20, nil, true
-	}
-	if _, _, ok := foldSubstring(p.Description, query); ok {
-		return 3, 10, nil, true
-	}
-	return 0, 0, nil, false
-}
-
-func commandFuzzyOffsets(command string, indexes []int) []int {
-	out := make([]int, 0, len(indexes))
-	for _, index := range indexes {
-		if index < len(command) {
-			out = append(out, index)
-		}
-	}
-	return out
-}
-
-func allRuneOffsets(s string) []int {
-	out := make([]int, 0, utf8.RuneCountInString(s))
-	for index := range s {
-		out = append(out, index)
-	}
-	return out
-}
-
-func offsetsBetween(s string, start, end int) []int {
-	var out []int
-	for index := range s {
-		if index >= start && index < end {
-			out = append(out, index)
-		}
-	}
-	return out
-}
-
-// foldSubstring locates a case-insensitive rune substring while retaining byte
-// offsets into the original text for terminal highlighting.
-func foldSubstring(haystack, needle string) (int, int, bool) {
-	needleRunes := []rune(needle)
-	if len(needleRunes) == 0 {
-		return 0, 0, true
-	}
-	haystackRunes := []rune(haystack)
-	byteOffsets := make([]int, 0, len(haystackRunes)+1)
-	for index := range haystack {
-		byteOffsets = append(byteOffsets, index)
-	}
-	byteOffsets = append(byteOffsets, len(haystack))
-	for start := 0; start+len(needleRunes) <= len(haystackRunes); start++ {
-		matches := true
-		for offset, queryRune := range needleRunes {
-			if !runesEqualFold(haystackRunes[start+offset], queryRune) {
-				matches = false
-				break
+		if match := fuzzyMatch(term, p.Description); match.ok {
+			adjusted := match.score + descriptionFieldBonus
+			if !matched || adjusted > bestScore {
+				bestScore = adjusted
+				matched = true
 			}
 		}
-		if matches {
-			return byteOffsets[start], byteOffsets[start+len(needleRunes)], true
-		}
-	}
-	return 0, 0, false
-}
 
-func wordPrefixOffsets(text, token string) []int {
-	tokenRunes := []rune(token)
-	if len(tokenRunes) == 0 {
-		return nil
-	}
-	runes := []rune(text)
-	byteOffsets := make([]int, 0, len(runes)+1)
-	for index := range text {
-		byteOffsets = append(byteOffsets, index)
-	}
-	byteOffsets = append(byteOffsets, len(text))
-	for start := 0; start+len(tokenRunes) <= len(runes); start++ {
-		if start > 0 && isWordRune(runes[start-1]) {
-			continue
-		}
-		matched := true
-		for offset, tokenRune := range tokenRunes {
-			if !runesEqualFold(runes[start+offset], tokenRune) {
-				matched = false
-				break
-			}
-		}
 		if matched {
-			return offsetsBetween(text, byteOffsets[start], byteOffsets[start+len(tokenRunes)])
+			coverage++
+			total += bestScore
 		}
 	}
-	return nil
-}
 
-func isWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r)
-}
-
-func runesEqualFold(a, b rune) bool {
-	return strings.EqualFold(string(a), string(b))
+	// A whole-query command alignment rewards ordered command-shaped input.
+	// Individual terms still provide partial and reordered matching.
+	if len(terms) > 1 {
+		if phrase := fuzzyMatch(normalizedQuery, p.Command); phrase.ok {
+			total += phrase.score
+			return coverage, total, phrase.offsets
+		}
+	}
+	return coverage, total, uniqueSorted(commandOffsets)
 }
 
 func uniqueSorted(offsets []int) []int {
